@@ -17,8 +17,13 @@ from ultron.world.gridworld import N_ACTIONS, N_CELL_TYPES
 
 
 class PerceptEncoder(nn.Module):
-    def __init__(self, specs: dict[str, tuple[int, int]], d: int, heads: int, layers: int, ff: int):
+    def __init__(self, specs: dict[str, tuple[int, int]], d: int, heads: int, layers: int, ff: int, spatial: int = 0):
         super().__init__()
+        self.spatial = spatial
+        if spatial:
+            n_grid = specs["grid"][1]
+            self.spatial_proj = nn.Linear(d, spatial)
+            self.mix = nn.Sequential(nn.Linear(d + n_grid * spatial, d), nn.GELU(), nn.Linear(d, d))
         self.names = list(specs)
         self.proj = nn.ModuleDict({k: nn.Linear(f, d) for k, (f, n) in specs.items()})
         self.pos = nn.ParameterDict({k: nn.Parameter(torch.randn(n, d) * 0.02) for k, (f, n) in specs.items()})
@@ -37,6 +42,10 @@ class PerceptEncoder(nn.Module):
             toks.append(t)
         x = torch.cat([self.cls.expand(toks[0].shape[0], -1, -1)] + toks, dim=1)
         x = self.tf(x)
+        if self.spatial:
+            n_grid = feats["grid"].shape[1]
+            grid_out = self.spatial_proj(x[:, 1:1 + n_grid]).flatten(1)   # grid tokens come first
+            return self.norm(x[:, 0] + self.mix(torch.cat([x[:, 0], grid_out], -1)))
         return self.norm(x[:, 0])
 
 
@@ -45,7 +54,7 @@ class Cortex(nn.Module):
         super().__init__()
         self.cfg = cfg
         self.view_cells = specs["grid"][1]
-        self.enc = PerceptEncoder(specs, cfg.d, cfg.heads, cfg.layers, cfg.ff)
+        self.enc = PerceptEncoder(specs, cfg.d, cfg.heads, cfg.layers, cfg.ff, spatial=cfg.spatial)
         self.gru = nn.GRUCell(cfg.d, cfg.hidden)
         self.head = nn.Sequential(
             nn.Linear(cfg.hidden + N_ACTIONS, 256), nn.GELU(),
@@ -76,11 +85,13 @@ class Cortex(nn.Module):
         return z_hat, r_hat
 
     @staticmethod
-    def error(pred, target, reduce=True):
-        """Prediction error in nats per transition. target: (view_idx (M,N), body (M,8))."""
+    def error(pred, target, reduce=True, weight=None):
+        """Prediction error in nats per transition. target: (view_idx (M,N), body (M,8)).
+        weight: optional (M,N) per-cell weights (innate attention)."""
         grid, body = pred
         view, tb = target
-        ce = F.cross_entropy(grid.transpose(1, 2), view, reduction="none").sum(1)          # (M,)
+        ce = F.cross_entropy(grid.transpose(1, 2), view, reduction="none")                  # (M,N)
+        ce = (ce * weight).sum(1) if weight is not None else ce.sum(1)
         e = (body[:, 0] - tb[:, 0]) ** 2 * 10.0
         e = e + F.binary_cross_entropy_with_logits(body[:, 1], tb[:, -2], reduction="none")
         e = e + F.binary_cross_entropy_with_logits(body[:, 2], tb[:, -1], reduction="none")

@@ -31,6 +31,8 @@ class CortexCfg:
     batch: int = 32
     lr: float = 1e-3
     snapshot_every: int = 25     # updates between "old self" snapshots (learning progress)
+    spatial: int = 0             # >0: keep this many dims per view cell in the latent (spatial latent)
+    salience_weight: float = 0.0 # extra prediction-loss weight on cells that change (innate attention to motion)
     imagine: bool = False        # Phase 5: latent prior + reward head + dreaming
     horizon: int = 10            # imagination steps
     imagine_starts: int = 256    # start states per dream

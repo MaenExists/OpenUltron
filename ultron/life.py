@@ -147,7 +147,10 @@ class Ultron:
             h = cx.step(z[:, t], h)
             hs.append(h)
             pred = cx.predict(h, batch["action"][:, t])
-            errs.append(cx.error(pred, (view[:, t + 1], body[:, t + 1]), reduce=False))
+            w = None
+            if c.salience_weight:
+                w = 1.0 + c.salience_weight * (view[:, t + 1] != view[:, t]).float()
+            errs.append(cx.error(pred, (view[:, t + 1], body[:, t + 1]), reduce=False, weight=w))
             preds.append(pred[0].argmax(-1))
         err = torch.stack(errs, 1)                                     # (b, T)
         mask = (~batch["reset"][:, 1:]).float()
