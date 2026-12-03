@@ -15,18 +15,19 @@ from ultron.world.gridworld import N_ACTIONS
 class ActorCritic(nn.Module):
     def __init__(self, in_dim: int, hidden: int):
         super().__init__()
+        # Separate actor and critic: a shared body let the large value-error gradients drown the policy signal.
         self.body = nn.Sequential(nn.Linear(in_dim, hidden), nn.Tanh(), nn.Linear(hidden, hidden), nn.Tanh())
+        self.vbody = nn.Sequential(nn.Linear(in_dim, hidden), nn.Tanh(), nn.Linear(hidden, hidden), nn.Tanh())
         self.pi = nn.Linear(hidden, N_ACTIONS)
         self.v = nn.Linear(hidden, 1)
         nn.init.zeros_(self.pi.weight)
         nn.init.zeros_(self.pi.bias)
 
     def forward(self, x, bias=None):
-        f = self.body(x)
-        logits = self.pi(f)
+        logits = self.pi(self.body(x))
         if bias is not None:
             logits = logits + bias
-        return logits, self.v(f).squeeze(-1)
+        return logits, self.v(self.vbody(x)).squeeze(-1)
 
 
 def gae(rewards, values, last_value, gamma, lam):

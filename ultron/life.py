@@ -323,6 +323,7 @@ class Ultron:
                        **{k: round(acc[k] / n_roll, 4) for k in acc_keys[:6]},
                        **{k: round(acc[k] / n_step * 1000, 2) for k in ("ate", "died", "bumped")},
                        **{k: round(v, 4) for k, v in wm_stats.items()},
+                       **{k: round(v, 4) for k, v in getattr(self, "pi_stats", {}).items()},
                        "boredom": round(float(self.innate.boredom().mean()), 3),
                        "reflex": round(self.cfg.innate.reflex_strength * 0.5 ** (self.innate.age / self.cfg.innate.reflex_halflife), 3),
                        "rss_mb": round(self.guard.rss_mb()), "free_mb": round(self.guard.free_mb())}
@@ -354,8 +355,14 @@ class Ultron:
                             adv.flatten(), ret.flatten(), W.flatten(), P.value_coef)
         self.opt_pi.zero_grad()
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(self.brain.policy.parameters(), 1.0)
+        self._clip_policy()
         self.opt_pi.step()
+        self.pi_stats = st
+
+    def _clip_policy(self):
+        pol = self.brain.policy
+        torch.nn.utils.clip_grad_norm_(list(pol.body.parameters()) + list(pol.pi.parameters()), 1.0)
+        torch.nn.utils.clip_grad_norm_(list(pol.vbody.parameters()) + list(pol.v.parameters()), 10.0)
 
     def dream(self) -> dict:
         """Phase 5: train the policy on imagined futures rolled out inside the cortex."""
@@ -383,7 +390,7 @@ class Ultron:
                             ent_w, P.value_coef)
         self.opt_pi.zero_grad()
         (P.imagine_coef * loss).backward()
-        torch.nn.utils.clip_grad_norm_(self.brain.policy.parameters(), 1.0)
+        self._clip_policy()
         self.opt_pi.step()
         return {"dream_reward": round(R.mean().item(), 4)}
 
