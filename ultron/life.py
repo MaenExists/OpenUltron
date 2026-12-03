@@ -243,7 +243,8 @@ class Ultron:
         for t in range(T):
             reset = roll["reset_next"][t]
             en, eo = np.where(reset, 0.0, e_now[t]), np.where(reset, 0.0, e_old[t])
-            r, comp = self.innate.reward(roll["next_view"][t], roll["next_energy"][t], roll["died"][t], en, eo)
+            r, comp = self.innate.reward(roll["next_view"][t], roll["next_energy"][t], roll["died"][t], en, eo,
+                                         roll["bumped"][t], roll["new_map"][t])
             R.append(torch.from_numpy(r))
             self.memory.err[:, roll["mem_pos"][t]] = en.astype(np.float16)
             self.memory.rew[:, roll["mem_pos"][t]] = r.astype(np.float16)
@@ -259,7 +260,7 @@ class Ultron:
         self.log_f = open(self.dir / "metrics.jsonl", "a")
         B = L.n_envs
         keys = ("x", "bias", "a", "ent_w", "h", "feats", "sal", "next_view", "next_energy", "died", "reset_next",
-                "bumped", "ate", "mem_pos")
+                "bumped", "ate", "mem_pos", "new_map")
         roll = {k: [] for k in keys}
         acc_keys = ("reward", "novelty", "progress", "surprise", "homeostasis", "err", "ate", "died", "bumped")
         acc = {k: 0.0 for k in acc_keys}
@@ -307,7 +308,7 @@ class Ultron:
                          ("h", self.h), ("feats", feats), ("sal", sal), ("next_view", self.obs["view"]),
                          ("next_energy", self.obs["energy"].copy()), ("died", self.info["died"]),
                          ("reset_next", self.info["died"] | self.info["new_map"]),
-                         ("bumped", self.info["bumped"]), ("ate", self.info["ate"])):
+                         ("bumped", self.info["bumped"]), ("ate", self.info["ate"]), ("new_map", self.info["new_map"])):
                 roll[k].append(v)
             for k in ("ate", "died", "bumped"):
                 acc[k] += float(self.info[k].mean())

@@ -38,11 +38,15 @@ class CortexCfg:
 
 @dataclass
 class InnateCfg:
-    w_novelty: float = 0.5
-    w_progress: float = 10.0
+    w_novelty: float = 1.0
+    w_progress: float = 2.0
     w_surprise: float = 0.1
     w_homeostasis: float = 1.0
-    death_penalty: float = 1.0
+    death_penalty: float = 5.0
+    hunger_gates_curiosity: bool = True
+    hunger_floor: float = 0.25     # energy at/below which curiosity is fully suppressed
+    hunger_full: float = 0.6       # energy at/above which curiosity is unsuppressed
+    w_pain: float = 0.1
     boredom_window: int = 2000
     boredom_entropy_boost: float = 3.0
     reflexes: bool = True

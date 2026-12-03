@@ -8,6 +8,8 @@ This is the "encoded, not trained" part of Ultron. It decides what Ultron *wants
   surprise   - small bonus for raw prediction error (helps early, before progress exists)
   novelty    - 1/sqrt(count) of how often it has sensed this exact view (decaying counts)
   homeostasis- drive reduction: reward when internal "hunger" drops, penalty for fainting
+  hunger gate- hunger suppresses curiosity (a starving animal doesn't explore for fun)
+  pain       - mild pain when bumping into walls or the ball
   boredom    - when curiosity has dried up, raise policy entropy so Ultron tries new things
   reflexes   - innate action biases that fade with age: approach visible food when hungry,
                don't walk into walls
@@ -45,6 +47,7 @@ class InnateCore:
         self.v = view
         self.curiosity = curiosity
         self.counts = np.zeros(self.TABLE, np.float32)
+        self.episodic: list[dict] = [dict() for _ in range(n_envs)]
         self.count_scale = 1.0          # global decay implemented as a growing scale
         self.norm_surprise = RunningNorm()
         self.norm_progress = RunningNorm()
@@ -58,7 +61,26 @@ class InnateCore:
     # ------------------------------------------------------------------ drives
     TABLE = 1 << 22  # fixed-size hashed count table (16 MB), shared by all siblings (one mind)
 
-    def novelty(self, view: np.ndarray) -> np.ndarray:
+    def novelty(self, view: np.ndarray, new_map: np.ndarray | None = None) -> np.ndarray:
+        """Place novelty: moving things (the ball) are masked out, so novelty is about *where* Ultron is.
+
+        Episodic counts reset when Ultron moves to a new home; lifelong counts never reset.
+        Novelty = episodic novelty, modulated by lifelong novelty (NGU-style).
+        """
+        place = np.where(view == BALL, 0, view).astype(np.int8)
+        if new_map is not None:
+            for b in np.nonzero(new_map)[0]:
+                self.episodic[b].clear()
+        epi = np.empty(self.B, np.float32)
+        for b in range(self.B):
+            k = place[b].tobytes()
+            n = self.episodic[b].get(k, 0) + 1
+            self.episodic[b][k] = n
+            epi[b] = 1.0 / np.sqrt(n)
+        life = self._lifelong(place)
+        return epi * np.clip(1.0 + life, 1.0, 2.0) / 2.0
+
+    def _lifelong(self, view: np.ndarray) -> np.ndarray:
         self.count_scale /= self.cfg.novelty_decay
         keys = np.array([zlib.crc32(view[b].tobytes()) % self.TABLE for b in range(self.B)])
         np.add.at(self.counts, keys, self.count_scale)
@@ -71,11 +93,16 @@ class InnateCore:
     def drive(self, energy):
         return (1.0 - energy) ** 2
 
-    def reward(self, view, energy, died, err_now, err_old):
+    def satiety_gate(self, energy):
+        """Hunger suppresses curiosity: fully curious when fed, not at all when starving."""
+        c = self.cfg
+        return np.clip((energy - c.hunger_floor) / max(c.hunger_full - c.hunger_floor, 1e-6), 0.0, 1.0)
+
+    def reward(self, view, energy, died, err_now, err_old, bumped=None, new_map=None):
         """All arrays (B,). Returns total reward and a dict of components."""
         c = self.cfg
         self.age += 1
-        nov = self.novelty(view)
+        nov = self.novelty(view, new_map)
         valid = err_now > 0
         if valid.any():
             self.norm_surprise.update(err_now[valid])
@@ -94,12 +121,15 @@ class InnateCore:
             surprise = surprise * 0
             progress = progress * 0
         curio = c.w_novelty * nov + c.w_progress * progress + c.w_surprise * surprise
-        total = curio + c.w_homeostasis * homeo - c.death_penalty * died.astype(np.float32)
+        if c.hunger_gates_curiosity:
+            curio = curio * self.satiety_gate(energy)
+        pain = c.w_pain * bumped.astype(np.float32) if bumped is not None else 0.0
+        total = curio + c.w_homeostasis * homeo - c.death_penalty * died.astype(np.float32) - pain
 
         # boredom: short-term curiosity well below its long-term level
         self.curio_short += 0.05 * (curio - self.curio_short)
         self.curio_long += (1.0 / c.boredom_window) * (curio - self.curio_long)
-        return total.astype(np.float32), {"novelty": nov, "progress": progress, "surprise": surprise,
+        return total.astype(np.float32), {"novelty": nov, "progress": progress, "surprise": surprise, "pain": pain,
                                           "homeostasis": homeo, "curiosity": curio}
 
     def boredom(self) -> np.ndarray:
@@ -138,11 +168,12 @@ class InnateCore:
         return bias
 
     def state_dict(self):
-        return {k: getattr(self, k) for k in ("counts", "count_scale", "prev_drive", "curio_short", "curio_long", "age")} | {
+        return {k: getattr(self, k) for k in ("counts", "count_scale", "prev_drive", "curio_short", "curio_long", "age", "episodic")} | {
             "ns": vars(self.norm_surprise), "np": vars(self.norm_progress)}
 
     def load_state_dict(self, s):
         for k in ("counts", "count_scale", "prev_drive", "curio_short", "curio_long", "age"):
             setattr(self, k, s[k])
+        self.episodic = s.get("episodic", self.episodic)
         self.norm_surprise.__dict__.update(s["ns"])
         self.norm_progress.__dict__.update(s["np"])
