@@ -106,8 +106,8 @@ class Ultron:
         }
 
     def load_state_dict(self, s):
-        self.brain.load_state_dict(s["brain"])
-        self.old_cortex.load_state_dict(s["old_cortex"])
+        self.brain.load_state_dict(s["brain"], strict=False)  # newer modules may be absent in old checkpoints
+        self.old_cortex.load_state_dict(s["old_cortex"], strict=False)
         self.opt_wm.load_state_dict(s["opt_wm"])
         self.opt_pi.load_state_dict(s["opt_pi"])
         self.innate.load_state_dict(s["innate"])
@@ -142,15 +142,27 @@ class Ultron:
         feats, sal, view, body = _seq_batch_to_feats(batch, self.N)
         z = cx.encode(feats, sal).view(b, T1, -1)
         h = batch["h0"]
-        errs, preds = [], []
+        errs, preds, hs = [], [], []
         for t in range(T1 - 1):
             h = cx.step(z[:, t], h)
+            hs.append(h)
             pred = cx.predict(h, batch["action"][:, t])
             errs.append(cx.error(pred, (view[:, t + 1], body[:, t + 1]), reduce=False))
             preds.append(pred[0].argmax(-1))
         err = torch.stack(errs, 1)                                     # (b, T)
         mask = (~batch["reset"][:, 1:]).float()
         loss = (err * mask).sum() / mask.sum().clamp(min=1)
+        extra = {}
+        if c.imagine:
+            H = torch.stack(hs, 1)                                     # (b, T, hidden)
+            z_hat, r_hat = cx.imagine_step(H.flatten(0, 1), batch["action"][:, :-1].flatten())
+            lz = ((z_hat.view(b, T1 - 1, -1) - z[:, 1:].detach()) ** 2).mean(-1)
+            lr_ = (r_hat.view(b, T1 - 1) - batch["rew"][:, :-1]) ** 2
+            m = mask.sum().clamp(min=1)
+            loss_z, loss_r = (lz * mask).sum() / m, (lr_ * mask).sum() / m
+            loss = loss + 10.0 * loss_z + loss_r
+            extra = {"prior_loss": loss_z.item(), "reward_loss": loss_r.item()}
+            self._dream_starts = (H.detach().flatten(0, 1), z[:, 1:].detach().flatten(0, 1))
         self.opt_wm.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(cx.parameters(), 5.0)
@@ -169,7 +181,7 @@ class Ultron:
             prev = view[:, :-1]
             ball = (tv == BALL) & m
             changed = (tv != prev) & m
-            return {"wm_loss": loss.item(),
+            return {"wm_loss": loss.item(), **extra,
                     "cell_acc": ((pv == tv) & m).sum().item() / max(m.sum().item(), 1),
                     "ball_recall": ((pv == tv) & ball).sum().item() / max(ball.sum().item(), 1),
                     "changed_acc": ((pv == tv) & changed).sum().item() / max(changed.sum().item(), 1)}
@@ -234,6 +246,7 @@ class Ultron:
             r, comp = self.innate.reward(roll["next_view"][t], roll["next_energy"][t], roll["died"][t], en, eo)
             R.append(torch.from_numpy(r))
             self.memory.err[:, roll["mem_pos"][t]] = en.astype(np.float16)
+            self.memory.rew[:, roll["mem_pos"][t]] = r.astype(np.float16)
             for k in comps:
                 comps[k] += float(comp[k].mean()) / T
         comps["err"] = float(e_now.mean())
@@ -265,6 +278,8 @@ class Ultron:
                 self._update_policy(roll, R, x)
                 for _ in range(L.wm_updates_per_rollout):
                     wm_stats = self.learn_world() or wm_stats
+                if self.cfg.cortex.imagine and getattr(self, "_dream_starts", None) is not None:
+                    wm_stats.update(self.dream())
                 for k, v in comps.items():
                     acc[k] += v
                 n_roll += 1
@@ -337,6 +352,36 @@ class Ultron:
         loss.backward()
         torch.nn.utils.clip_grad_norm_(self.brain.policy.parameters(), 1.0)
         self.opt_pi.step()
+
+    def dream(self) -> dict:
+        """Phase 5: train the policy on imagined futures rolled out inside the cortex."""
+        c, P = self.cfg.cortex, self.cfg.policy
+        h, z = self._dream_starts
+        idx = torch.randperm(h.shape[0])[: c.imagine_starts]
+        h, z = h[idx], z[idx]
+        cx = self.brain.cortex
+        xs, acts, rews = [], [], []
+        with torch.no_grad():
+            for _ in range(c.horizon):
+                x = torch.cat([h, z], -1)
+                logits, _ = self.brain.policy(x)
+                a = torch.distributions.Categorical(logits=logits).sample()
+                z, r = cx.imagine_step(h, a)
+                h = cx.step(z, h)
+                xs.append(x); acts.append(a); rews.append(r)
+            x_last = torch.cat([h, z], -1)
+            X, A, R = torch.stack(xs), torch.stack(acts), torch.stack(rews)
+            _, V = self.brain.policy(X)
+            _, v_last = self.brain.policy(x_last)
+            adv, ret = gae(R, V, v_last, P.gamma, P.lam)
+        ent_w = torch.full((X.shape[0] * X.shape[1],), P.entropy)
+        loss, st = a2c_loss(self.brain.policy, X.flatten(0, 1), None, A.flatten(), adv.flatten(), ret.flatten(),
+                            ent_w, P.value_coef)
+        self.opt_pi.zero_grad()
+        (P.imagine_coef * loss).backward()
+        torch.nn.utils.clip_grad_norm_(self.brain.policy.parameters(), 1.0)
+        self.opt_pi.step()
+        return {"dream_reward": round(R.mean().item(), 4)}
 
     def log(self, rec: dict):
         rec = {"t": round(time.time()), **rec}

@@ -31,6 +31,9 @@ class CortexCfg:
     batch: int = 32
     lr: float = 1e-3
     snapshot_every: int = 25     # updates between "old self" snapshots (learning progress)
+    imagine: bool = False        # Phase 5: latent prior + reward head + dreaming
+    horizon: int = 10            # imagination steps
+    imagine_starts: int = 256    # start states per dream
 
 
 @dataclass
@@ -57,6 +60,7 @@ class PolicyCfg:
     entropy: float = 0.01
     value_coef: float = 0.5
     hidden: int = 128
+    imagine_coef: float = 1.0    # weight of dreamed experience in policy learning
 
 
 @dataclass

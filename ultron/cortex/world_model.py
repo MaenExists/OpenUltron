@@ -51,6 +51,10 @@ class Cortex(nn.Module):
             nn.Linear(cfg.hidden + N_ACTIONS, 256), nn.GELU(),
             nn.Linear(256, self.view_cells * N_CELL_TYPES + 3),
         )
+        # Phase 5 (imagination): predict the next *latent* percept and the felt reward,
+        # so Ultron can roll its mind forward without sensing.
+        self.prior = nn.Sequential(nn.Linear(cfg.hidden + N_ACTIONS, 256), nn.GELU(), nn.Linear(256, cfg.d))
+        self.reward = nn.Sequential(nn.Linear(cfg.hidden + N_ACTIONS, 128), nn.GELU(), nn.Linear(128, 1))
 
     # ------------------------------------------------------------------ core
     def encode(self, feats, sal):
@@ -64,6 +68,12 @@ class Cortex(nn.Module):
         grid = out[:, : self.view_cells * N_CELL_TYPES].view(-1, self.view_cells, N_CELL_TYPES)
         body = out[:, self.view_cells * N_CELL_TYPES:]
         return grid, body  # body: [energy, bumped_logit, ate_logit]
+
+    def imagine_step(self, h, action):
+        ha = torch.cat([h, F.one_hot(action, N_ACTIONS).float()], -1)
+        z_hat = self.prior(ha)
+        r_hat = self.reward(ha).squeeze(-1)
+        return z_hat, r_hat
 
     @staticmethod
     def error(pred, target, reduce=True):

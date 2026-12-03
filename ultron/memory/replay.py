@@ -20,12 +20,13 @@ class EpisodicMemory:
         self.reset = np.zeros((n_envs, capacity), bool)       # obs at this step follows a teleport
         self.h = np.zeros((n_envs, capacity, hidden), np.float16)  # cortex state *before* this obs
         self.err = np.ones((n_envs, capacity), np.float16)    # last known prediction error (priority)
+        self.rew = np.zeros((n_envs, capacity), np.float16)   # innate reward felt after this step's action
         self.ptr = 0
         self.size = 0
         self.rng = np.random.default_rng(seed)
 
     def nbytes(self) -> int:
-        return sum(a.nbytes for a in (self.view, self.gsal, self.body, self.bsal, self.action, self.reset, self.h, self.err))
+        return sum(a.nbytes for a in (self.view, self.gsal, self.body, self.bsal, self.action, self.reset, self.h, self.err, self.rew))
 
     def add(self, view, gsal, body, bsal, action, reset, h_prev, err=None):
         p = self.ptr
@@ -72,13 +73,14 @@ class EpisodicMemory:
             "bsal": torch.from_numpy(self.bsal[e, idx].astype(np.float32)),
             "action": torch.from_numpy(self.action[e, idx].astype(np.int64)),
             "reset": torch.from_numpy(self.reset[e, idx]),
+            "rew": torch.from_numpy(self.rew[e, idx].astype(np.float32)),
             "h0": torch.from_numpy(self.h[envs, start].astype(np.float32)),
             "envs": envs, "idx": idx,
         }
         return out
 
     def state_dict(self):
-        return {k: getattr(self, k) for k in ("view", "gsal", "body", "bsal", "action", "reset", "h", "err", "ptr", "size")}
+        return {k: getattr(self, k) for k in ("view", "gsal", "body", "bsal", "action", "reset", "h", "err", "rew", "ptr", "size")}
 
     def load_state_dict(self, s):
         for k, v in s.items():
