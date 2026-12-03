@@ -110,3 +110,49 @@ Bugs and lessons:
    entirely. The fix being tested: a **two-stream actor**, where the senses drive behaviour and the cortex enters
    through a learned gate that starts small.
 3. A reward/action alignment test was added (`tests/unit/test_alignment.py`), and it passes.
+
+**Result: two-stream actor works.** Food-seeking with hunger only: 42.8 meals/1k at 12k steps (raw-only: 41.9).
+The cortex gate shrank to ~0.01 on that task: the policy learned for itself that the cortex wasn't needed there.
+
+## 2026-12-04 — e4: the full system works
+
+Config: two-stream gated actor, split actor/critic, spatial latent, salience-weighted loss, new home every 500
+steps, reflex half-life 20k steps. 60k steps per sibling, 32 siblings. Fresh-map evaluations:
+
+| Steps | Arm | Coverage | Faints/1k | Meals/1k | Bumps/1k |
+|---|---|---|---|---|---|
+| — | random | 43% | 7.0 | 11.8 | 153 |
+| 15k | no curiosity | 66% | 1.33 | 62.5 | 53 |
+| 15k | curiosity | 70% | 2.16 | 55.1 | 81 |
+| 30k | no curiosity | 78% | 0.13 | 104.0 | 17 |
+| 30k | curiosity | 80% | 0.20 | 84.5 | 23 |
+| 45k | no curiosity | 77% | 0.19 | 109.5 | 8 |
+| 45k | curiosity | 81% | 0.08 | 91.6 | 13 |
+| 60k | no curiosity | 78% | 0.08 | 129.9 | 4 |
+| 60k | curiosity | **80%** | **0.06** | 95.6 | 13 |
+
+**Is the competence learned? Yes** (`scripts/probe.py`, 60k brains):
+| Brain | Mode | Coverage | Faints/1k | Meals/1k |
+|---|---|---|---|---|
+| no curiosity | sampled, reflexes off | 80% | 0.00 | 130 |
+| no curiosity | greedy, reflexes off | 72% | 0.16 | 162 |
+| curiosity | sampled, reflexes off | 78% | 0.03 | 99 |
+| curiosity | greedy, reflexes off | 67% | 1.38 | 85 |
+Switching reflexes off changes nothing: the instincts have been fully replaced by learned behaviour. Greedy coverage
+went from 5% (e3) to 67–72%.
+
+**Emergent development: the cortex gate opens with age.** In both arms the policy started on raw senses
+(gate 0.1) and progressively recruited the world model and memory: by 50k the gate was 0.54 with curiosity and 0.44
+without. The curious Ultron leans on its cortex more.
+
+**Cortex at 60k:** 93% of next-step cells correct, 91% of *changing* cells. The ball is localized 9× above chance
+(p(ball) at the true cell 0.20 vs 0.022 elsewhere; top-1 hit 20% vs 4% chance).
+
+**Go/no-go verdict for v0:**
+1. World model learns: ✅ (predicts the egomotion-shifted world at 93%; the ball is partially learned, which remains the hardest part)
+2. Seeks/explores much better than random: ✅ (80% vs 43% coverage)
+3. Keeps itself alive from innate drives alone: ✅ (0.06 faints/1k vs 7.0 random; 8× the meals)
+
+Curiosity's edge in this world is now small for exploration (+2 points) and it costs some eating efficiency.
+Hunger plus a new home every 500 steps already makes exploration pay. Curiosity's distinctive effect was
+**recruiting the cortex** (gate 0.54 vs 0.44) and more stable early learning (e2).
