@@ -39,3 +39,40 @@ Episodic memory (ring buffer with stored recurrent state, prioritized sleep repl
 - Bug fixes: rollout/reward misalignment across `live()` calls; old-self snapshot was so stale that
   "progress" measured improvement over the random initial brain (snapshot every 25 updates now);
   curiosity normalised by typical error so it can actually dry up (enables boredom).
+
+## 2026-12-04 — Experiments e1, e2: does curiosity help?
+
+Milestone evaluations run on fresh maps never seen before. Coverage = share of the map visited in 200 steps.
+
+**e1 (innate core v1)**, 20k steps per sibling:
+| | Random | No curiosity | Curiosity v1 |
+|---|---|---|---|
+| Coverage | 43% | 52% | **21%** |
+| Faints / 1k | 7.0 | 4.8 | 8.6 |
+| Meals / 1k | 11.8 | 19.8 | 5.3 |
+
+Finding: curiosity v1 *hurt*. Watching it showed Ultron fixated on the ball, the least predictable thing around
+(a natural "noisy TV"), bumping into it up to 539 times per 1k steps and starving. Causes: novelty was hashed over
+views *including* the moving ball, the learning-progress weight was too high, and curiosity outweighed hunger.
+
+**Innate core v2**: hunger gates curiosity (no curiosity below 25% energy, full above 60%), bump "pain",
+fainting penalty ×5, **episodic place novelty** (ball masked, counts reset on each new home, modulated by lifelong
+novelty), progress weight 10 → 2.
+
+**e2 (innate core v2)**:
+| | Random | No curiosity 15k | No curiosity 30k | Curiosity 15k | Curiosity 30k |
+|---|---|---|---|---|---|
+| Coverage | 43% | 51% | 39% | 53% | **54%** |
+| Faints / 1k | 7.0 | 4.3 | 6.1 | 3.6 | 4.2 |
+| Meals / 1k | 11.8 | 21.1 | 15.5 | 23.9 | 21.7 |
+
+Finding: curiosity v2 helps, and stays stable while the no-curiosity baseline degrades over time. Its exploration
+advantage over random is real but modest (+11 points of coverage).
+
+**Diagnosis: the cortex never learned the ball.** p(ball) at the true ball cell ≈ 1.2%, the same as the base rate.
+The whole view is squeezed through one 64-d CLS vector, which loses small moving details. Fixes (flags):
+`cortex.spatial` (keep 8 dims per view cell in the latent) and `cortex.salience_weight` (changed cells weigh more in
+the prediction loss: innate attention to motion).
+
+**e3 (running)**: spatial latent + salience weighting + new home every 500 steps (more exploration practice),
+with and without Phase 5 imagination.
