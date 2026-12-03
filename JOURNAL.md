@@ -156,3 +156,35 @@ without. The curious Ultron leans on its cortex more.
 Curiosity's edge in this world is now small for exploration (+2 points) and it costs some eating efficiency.
 Hunger plus a new home every 500 steps already makes exploration pay. Curiosity's distinctive effect was
 **recruiting the cortex** (gate 0.54 vs 0.44) and more stable early learning (e2).
+
+## 2026-12-04 — Scaling to the hardware limit, Phase 7 (words)
+
+**Benchmark** (`scripts/bench.py`, 32 siblings, 2 threads, nothing else running):
+| Brain | Params | Env-steps/s | h per 1M steps/sibling | RSS |
+|---|---|---|---|---|
+| v0 (e4) | 0.41M | 1,076 | 8.3 | 605 MB |
+| 2× world-model updates | 0.41M | 788 | 11.3 | 588 MB |
+| Cortex M (d96, 3 layers, h192) | 0.75M | 561 | 15.8 | 485 MB |
+| Cortex L (d128, 4 layers, h256) | 1.28M | 314 | 28.3 | 535 MB |
+| Cortex XL (d192, 4 layers, h384) | 2.51M | 184 | 48.4 | 387 MB |
+| 64 siblings | 0.41M | 1,318 | 13.5 | 588 MB |
+
+**This machine is compute-bound, not RAM-bound**: even the XL brain fits in under 1 GB, but each doubling of the brain
+halves throughput. The practical overnight ceiling is ~1–2.5M parameters. Beyond that, the next step is a GPU.
+
+**e5: Cortex M + 2× world-model practice** (0.75M params) vs e4 at the same age:
+| 15k steps | Coverage | Faints/1k | Meals/1k | Bumps/1k |
+|---|---|---|---|---|
+| e4 curiosity (0.41M) | 70% | 2.16 | 55.1 | 81 |
+| e5 (0.75M) | **73%** | **1.13** | **69.6** | 114 |
+Cortex at ~10k steps: cell accuracy 0.85 vs 0.80, changing-cell accuracy 0.86 vs 0.74. The bigger brain is smarter
+per step of experience.
+
+**Phase 7: caregiver and words.** A caregiver names a visible object ("food"/"ball") 25% of the time; a byte-level
+text adapter (no tokenizer); the cortex also predicts the next heard bytes.
+- **e6, word production** (which word comes next, given what Ultron sees): balanced accuracy **85%** at 15k steps (chance 50%).
+- **Comprehension probe** (`scripts/words.py`): hearing a word did *not* change what Ultron expects to see
+  (expected ball cells 0.360 silent vs 0.364 after hearing "ball"). Lesson: when words only name what's already
+  visible, they carry no information, so the cortex has no reason to understand them.
+- Fix: `world.speak_mode=mixed`, where half the time the caregiver names something **near but out of sight**. Words
+  then predict the future, so comprehension pays off. Running as **e7**.
