@@ -188,3 +188,23 @@ text adapter (no tokenizer); the cortex also predicts the next heard bytes.
   visible, they carry no information, so the cortex has no reason to understand them.
 - Fix: `world.speak_mode=mixed`, where half the time the caregiver names something **near but out of sight**. Words
   then predict the future, so comprehension pays off. Running as **e7**.
+
+**30k-step results**
+| 30k steps | Coverage | Faints/1k | Meals/1k |
+|---|---|---|---|
+| e4 curiosity (0.41M) | 80% | 0.20 | 84.5 |
+| e5 scaled (0.75M) | 80% | **0.11** | **99.4** |
+| e7 words, mixed mode (0.41M + text) | 78% | 0.09 | 88.0 |
+
+**e7 word comprehension at 30k** (363 moments with nothing visible; one-step expectation while standing still):
+| Heard | Expected food cells | Expected ball cells |
+|---|---|---|
+| silence | 0.223 | 0.524 |
+| "food" | **0.249 (+12%)** | 0.499 (−5%) |
+| "ball" | 0.218 (−2%) | **0.583 (+11%)** |
+Hearing a word raises expectation of *that* object and lowers the other: comprehension is grounded and specific.
+At 15k the effect was +22% for "food" and +3.5% for "ball"; in e6 (words only named visible things) it was ~0.
+
+**Overnight**: `scripts/overnight.sh` waits for e5/e7, writes probes to `runs/overnight_results.txt`, then runs
+**e8: Cortex L (1.28M params) + 2× world-model practice + words**, the largest brain this laptop can train in a
+night, and probes it too.
