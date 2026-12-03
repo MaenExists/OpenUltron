@@ -181,10 +181,22 @@ class GridWorld:
         """Sometimes names one object type that is currently in Ultron's view."""
         self.utter[:] = 0
         speak = self.rng.random(self.B) < self.cfg.speak_prob
+        hidden_mode = self.cfg.speak_mode == "mixed"
+        canvas = self.canvas() if hidden_mode else None
+        R = self.cfg.near_radius
         for b in np.nonzero(speak)[0]:
-            seen = [t for t in WORDS if (view[b] == t).any()]
-            if seen:
-                self.utter[b] = self.word_arr[seen[self.rng.integers(len(seen))]]
+            if hidden_mode and self.rng.random() < 0.5:
+                # name something near but out of sight: words now carry information the eyes don't
+                y, x = self.agent[b]
+                ys, xs = slice(max(0, y - R), y + R + 1), slice(max(0, x - R), x + R + 1)
+                near = canvas[b, ys, xs].copy()
+                cy, cx = y - max(0, y - R), x - max(0, x - R)
+                near[max(0, cy - self.r):cy + self.r + 1, max(0, cx - self.r):cx + self.r + 1] = 0  # blank the view
+                cands = [t for t in WORDS if (near == t).any()]
+            else:
+                cands = [t for t in WORDS if (view[b] == t).any()]
+            if cands:
+                self.utter[b] = self.word_arr[cands[self.rng.integers(len(cands))]]
         return self.utter.copy()
 
     def free_cells(self, b: int) -> int:
