@@ -208,3 +208,18 @@ At 15k the effect was +22% for "food" and +3.5% for "ball"; in e6 (words only na
 **Overnight**: `scripts/overnight.sh` waits for e5/e7, writes probes to `runs/overnight_results.txt`, then runs
 **e8: Cortex L (1.28M params) + 2× world-model practice + words**, the largest brain this laptop can train in a
 night, and probes it too.
+
+## 2026-12-04 05:00 — Final results for e4 / e5 / e7 (60k steps per sibling)
+
+| 60k steps | Params | Coverage | Faints/1k | Meals/1k | Cell acc | Changed acc | Ball top-1 |
+|---|---|---|---|---|---|---|---|
+| e4 curiosity | 0.41M | 80% | 0.062 | 95.6 | 0.930 | 0.912 | ~0.20 |
+| e5 scaled | 0.75M | 78% | **0.016** | 96.1 | **0.948** | **0.932** | **0.30** |
+| e7 words | 0.41M+text | 79% | 0.203 | 96.1 | 0.927 | 0.904 | 0.14 |
+
+Probes with reflexes off (sampled): e5 76% coverage / 0.12 faints / 100 meals; e7 81% / 0.16 / 96.
+Comprehension at 60k (e7): "ball" raises expected ball cells 0.609 → **0.683 (+12%)**; "food" raises food
+0.153 → 0.165 (+8%).
+
+**Scaling verdict so far:** the bigger cortex is the best world model (ball localization 30% vs 20%, chance 4%)
+and the best at survival. **e8** (Cortex L, 1.58M params, words, 2× practice) started 05:00 and runs alone (~2.5 h).
