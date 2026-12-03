@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 EVAL_KEYS = ("coverage", "deaths_per_1k", "meals_per_1k", "bumps_per_1k", "mean_energy")
-LOG_KEYS = ("sps", "err", "cell_acc", "ball_recall", "changed_acc", "progress", "novelty", "boredom", "reflex", "rss_mb")
+LOG_KEYS = ("sps", "err", "cell_acc", "ball_loc", "changed_acc", "progress", "novelty", "boredom", "reflex", "rss_mb")
 
 
 def rows(run: Path, event: str):

@@ -156,7 +156,7 @@ class Ultron:
         feats, sal, view, body = _seq_batch_to_feats(batch, self.N)
         z = cx.encode(feats, sal).view(b, T1, -1)
         h = batch["h0"]
-        errs, preds, hs = [], [], []
+        errs, preds, hs, pball = [], [], [], []
         for t in range(T1 - 1):
             h = cx.step(z[:, t], h)
             hs.append(h)
@@ -166,6 +166,7 @@ class Ultron:
                 w = 1.0 + c.salience_weight * (view[:, t + 1] != view[:, t]).float()
             errs.append(cx.error(pred, (view[:, t + 1], body[:, t + 1]), reduce=False, weight=w))
             preds.append(pred[0].argmax(-1))
+            pball.append(pred[0][..., BALL].detach())
         err = torch.stack(errs, 1)                                     # (b, T)
         mask = (~batch["reset"][:, 1:]).float()
         loss = (err * mask).sum() / mask.sum().clamp(min=1)
@@ -198,9 +199,13 @@ class Ultron:
             prev = view[:, :-1]
             ball = (tv == BALL) & m
             changed = (tv != prev) & m
+            # ball localization: when the ball is visible now and next step, is the most ball-like cell right?
+            pb = torch.stack(pball, 1)                                        # (b, T, N) ball logits
+            both = (tv == BALL).any(-1) & (prev == BALL).any(-1) & mask.bool()
+            loc_hit = (pb.argmax(-1) == (tv == BALL).float().argmax(-1)) & both
             return {"wm_loss": loss.item(), **extra,
                     "cell_acc": ((pv == tv) & m).sum().item() / max(m.sum().item(), 1),
-                    "ball_recall": ((pv == tv) & ball).sum().item() / max(ball.sum().item(), 1),
+                    "ball_loc": loc_hit.sum().item() / max(both.sum().item(), 1),
                     "changed_acc": ((pv == tv) & changed).sum().item() / max(changed.sum().item(), 1)}
 
     def sleep(self):
