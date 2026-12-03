@@ -36,6 +36,28 @@ def _target(p):
     return g, body
 
 
+def _word_accuracy(words) -> float:
+    """Of the steps where the caregiver spoke, how often does the cortex rate the right word as more likely?"""
+    from ultron.world.gridworld import WORDS
+    cands = torch.stack([torch.frombuffer(bytearray(w), dtype=torch.uint8).long() for w in WORDS.values()])  # (K, L)
+    hit = torch.zeros(len(cands))
+    n = torch.zeros(len(cands))
+    for logits, target in words:
+        spoke = target.sum(-1) > 0
+        if not spoke.any():
+            continue
+        lp = logits[spoke].log_softmax(-1)                                    # (m, L, 256)
+        scores = torch.stack([lp.gather(-1, c.view(1, -1, 1).expand(lp.shape[0], -1, 1)).sum((1, 2)) for c in cands], -1)
+        truth = torch.stack([(target[spoke] == c).all(-1) for c in cands], -1).float().argmax(-1)
+        correct = scores.argmax(-1) == truth
+        for k in range(len(cands)):
+            hit[k] += (correct & (truth == k)).sum()
+            n[k] += (truth == k).sum()
+    seen = n > 0
+    # balanced accuracy: mean over words of per-word accuracy (chance = 1/len(WORDS))
+    return (hit[seen] / n[seen]).mean().item() if seen.any() else float("nan")
+
+
 class Brain(torch.nn.Module):
     """Everything learnable. The innate core is deliberately *not* in here."""
 
@@ -43,7 +65,8 @@ class Brain(torch.nn.Module):
         super().__init__()
         self.cortex = Cortex(specs, cfg.cortex)
         self.fast_path = cfg.policy.fast_path
-        raw = sum(f * n for f, n in specs.values()) if self.fast_path else 0
+        # the fast pathway carries body + vision; words go through the cortex only
+        raw = sum(f * n for k, (f, n) in specs.items() if k != "text") if self.fast_path else 0
         self.cortex_input = cfg.policy.cortex_input
         ctx = cfg.cortex.hidden + cfg.cortex.d if self.cortex_input else 0
         if ctx and raw and cfg.policy.two_stream:
@@ -55,16 +78,20 @@ class Brain(torch.nn.Module):
         """[memory state, cortical summary, (raw percept via the fast pathway)]"""
         if not self.fast_path:
             return torch.cat([h, z], -1)
-        raw = torch.cat([t.features.flatten(1) for t in percept.modalities.values()], -1)
+        raw = torch.cat([t.features.flatten(1) for k, t in percept.modalities.items() if k != "text"], -1)
         return torch.cat([h, z, raw], -1) if self.cortex_input else raw
 
 
-def _seq_batch_to_feats(batch, N):
+def _seq_batch_to_feats(batch, N, text=False):
     """Replay batch (b, T+1, ...) -> flattened modality dicts for the encoder."""
     b, T1 = batch["view"].shape[:2]
     view = batch["view"].reshape(b * T1, N)
     feats = {"grid": F.one_hot(view, 4).float(), "body": batch["body"].reshape(b * T1, 1, -1)}
     sal = {"grid": batch["gsal"].reshape(b * T1, N), "body": batch["bsal"].reshape(b * T1, 1)}
+    if text:
+        u = batch["utter"].reshape(b * T1, -1)
+        feats["text"] = F.one_hot(u, 256).float()
+        sal["text"] = (u > 0).float()
     return feats, sal, view.view(b, T1, N), batch["body"]
 
 
@@ -82,8 +109,10 @@ class Ultron:
         self.old_cortex = copy.deepcopy(self.brain.cortex).requires_grad_(False)
         self.innate = InnateCore(cfg.innate, L.n_envs, cfg.world.view, curiosity=L.curiosity)
         self.N = self.ips.grid.n_tokens
+        self.text = self.ips.text is not None
         self.memory = EpisodicMemory(L.n_envs, cfg.memory.capacity_per_env, self.N, self.ips.body.feat_dim,
-                                     cfg.cortex.hidden, seed=L.seed)
+                                     cfg.cortex.hidden, seed=L.seed,
+                                     text_len=self.ips.text.n_tokens if self.ips.text else 0)
         self.opt_wm = torch.optim.Adam(self.brain.cortex.parameters(), lr=cfg.cortex.lr)
         self.opt_pi = torch.optim.Adam(self.brain.policy.parameters(), lr=cfg.policy.lr)
         self.guard = persistence.MemoryGuard(L.min_free_mb)
@@ -153,10 +182,11 @@ class Ultron:
             return None
         cx = self.brain.cortex
         b, T1 = batch["view"].shape[:2]
-        feats, sal, view, body = _seq_batch_to_feats(batch, self.N)
+        feats, sal, view, body = _seq_batch_to_feats(batch, self.N, self.text)
+        utter = batch["utter"] if self.text else None
         z = cx.encode(feats, sal).view(b, T1, -1)
         h = batch["h0"]
-        errs, preds, hs, pball = [], [], [], []
+        errs, preds, hs, pball, words = [], [], [], [], []
         for t in range(T1 - 1):
             h = cx.step(z[:, t], h)
             hs.append(h)
@@ -164,7 +194,10 @@ class Ultron:
             w = None
             if c.salience_weight:
                 w = 1.0 + c.salience_weight * (view[:, t + 1] != view[:, t]).float()
-            errs.append(cx.error(pred, (view[:, t + 1], body[:, t + 1]), reduce=False, weight=w))
+            tgt = (view[:, t + 1], body[:, t + 1]) + ((utter[:, t + 1],) if self.text else ())
+            errs.append(cx.error(pred, tgt, reduce=False, weight=w))
+            if self.text:
+                words.append((pred[2].detach(), utter[:, t + 1]))
             preds.append(pred[0].argmax(-1))
             pball.append(pred[0][..., BALL].detach())
         err = torch.stack(errs, 1)                                     # (b, T)
@@ -203,6 +236,8 @@ class Ultron:
             pb = torch.stack(pball, 1)                                        # (b, T, N) ball logits
             both = (tv == BALL).any(-1) & (prev == BALL).any(-1) & mask.bool()
             loc_hit = (pb.argmax(-1) == (tv == BALL).float().argmax(-1)) & both
+            if self.text:
+                extra["word_acc"] = _word_accuracy(words)
             return {"wm_loss": loss.item(), **extra,
                     "cell_acc": ((pv == tv) & m).sum().item() / max(m.sum().item(), 1),
                     "ball_loc": loc_hit.sum().item() / max(both.sum().item(), 1),
@@ -243,8 +278,10 @@ class Ultron:
         tb[..., 0] = torch.from_numpy(np.stack(roll["next_energy"]))
         tb[..., -2] = torch.from_numpy(np.stack(roll["bumped"]).astype(np.float32))
         tb[..., -1] = torch.from_numpy(np.stack(roll["ate"]).astype(np.float32))
-        e_now = cx.error(cx.predict(Hs.flatten(0, 1), A.flatten()),
-                         (tgt_view.flatten(0, 1), tb.flatten(0, 1)), reduce=False).view(T, B).numpy()
+        tgt = (tgt_view.flatten(0, 1), tb.flatten(0, 1))
+        if self.text:
+            tgt = tgt + (torch.from_numpy(np.stack(roll["next_utter"]).astype(np.int64)).flatten(0, 1),)
+        e_now = cx.error(cx.predict(Hs.flatten(0, 1), A.flatten()), tgt, reduce=False).view(T, B).numpy()
         if self.cfg.life.curiosity:
             ox.eval()
             names = roll["feats"][0].keys()
@@ -256,8 +293,7 @@ class Ultron:
                 ho = ox.step(zo[t], ho)
                 hs.append(ho)
             self.h_old = ho
-            e_old = ox.error(ox.predict(torch.cat(hs), A.flatten()),
-                             (tgt_view.flatten(0, 1), tb.flatten(0, 1)), reduce=False).view(T, B).numpy()
+            e_old = ox.error(ox.predict(torch.cat(hs), A.flatten()), tgt, reduce=False).view(T, B).numpy()
         else:
             e_old = e_now
         R = []
@@ -282,7 +318,7 @@ class Ultron:
         self.log_f = open(self.dir / "metrics.jsonl", "a")
         B = L.n_envs
         keys = ("x", "bias", "a", "ent_w", "h", "feats", "sal", "next_view", "next_energy", "died", "reset_next",
-                "bumped", "ate", "mem_pos", "new_map")
+                "bumped", "ate", "mem_pos", "new_map", "next_utter")
         roll = {k: [] for k in keys}
         acc_keys = ("reward", "novelty", "progress", "surprise", "homeostasis", "err", "ate", "died", "bumped")
         acc = {k: 0.0 for k in acc_keys}
@@ -320,7 +356,7 @@ class Ultron:
             roll["mem_pos"].append(self.memory.ptr)
             self.memory.add(self.obs["view"], gm["grid"].salience.numpy().astype(np.uint8),
                             gm["body"].features[:, 0].numpy(), gm["body"].salience.numpy().astype(np.uint8),
-                            a.numpy(), reset_now, h_prev.numpy())
+                            a.numpy(), reset_now, h_prev.numpy(), utter=self.obs.get("utter"))
 
             # --- world moves on
             self.last_action = a.numpy()
@@ -329,6 +365,7 @@ class Ultron:
             for k, v in (("x", x), ("bias", bias), ("a", a), ("ent_w", torch.from_numpy(ent_w.astype(np.float32))),
                          ("h", self.h), ("feats", feats), ("sal", sal), ("next_view", self.obs["view"]),
                          ("next_energy", self.obs["energy"].copy()), ("died", self.info["died"]),
+                         ("next_utter", self.obs.get("utter")),
                          ("reset_next", self.info["died"] | self.info["new_map"]),
                          ("bumped", self.info["bumped"]), ("ate", self.info["ate"]), ("new_map", self.info["new_map"])):
                 roll[k].append(v)

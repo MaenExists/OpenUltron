@@ -19,6 +19,8 @@ EMPTY, WALL, FOOD, BALL = 0, 1, 2, 3
 N_CELL_TYPES = 4
 ACTIONS = np.array([[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]], dtype=np.int64)  # stay, up, down, left, right
 N_ACTIONS = len(ACTIONS)
+WORD_LEN = 4
+WORDS = {FOOD: b"food", BALL: b"ball"}  # the caregiver's vocabulary (raw bytes)
 
 
 class GridWorld:
@@ -36,6 +38,8 @@ class GridWorld:
         self.age_in_map = np.zeros(self.B, dtype=np.int64)
         self._bidx = np.arange(self.B)
         self._ar = np.arange(cfg.view)
+        self.utter = np.zeros((self.B, WORD_LEN), dtype=np.uint8)
+        self.word_arr = {k: np.frombuffer(v, dtype=np.uint8) for k, v in WORDS.items()}
 
     # ------------------------------------------------------------------ maps
     def _random_free(self, b: int, exclude: set | None = None):
@@ -168,7 +172,20 @@ class GridWorld:
         rows = self.agent[:, 0:1] + self._ar[None]          # (B, v) in padded coords
         cols = self.agent[:, 1:2] + self._ar[None]
         view = padded[self._bidx[:, None, None], rows[:, :, None], cols[:, None, :]]
-        return {"view": view.astype(np.int64), "energy": self.energy / self.cfg.energy_max}
+        obs = {"view": view.astype(np.int64), "energy": self.energy / self.cfg.energy_max}
+        if getattr(self.cfg, "caregiver", False):
+            obs["utter"] = self._caregiver(view)
+        return obs
+
+    def _caregiver(self, view):
+        """Sometimes names one object type that is currently in Ultron's view."""
+        self.utter[:] = 0
+        speak = self.rng.random(self.B) < self.cfg.speak_prob
+        for b in np.nonzero(speak)[0]:
+            seen = [t for t in WORDS if (view[b] == t).any()]
+            if seen:
+                self.utter[b] = self.word_arr[seen[self.rng.integers(len(seen))]]
+        return self.utter.copy()
 
     def free_cells(self, b: int) -> int:
         return int((self.grid[b] != WALL).sum())

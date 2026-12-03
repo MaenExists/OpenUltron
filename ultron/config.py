@@ -18,6 +18,8 @@ class WorldCfg:
     energy_decay: float = 1.0
     food_value: float = 30.0
     relocate_every: int = 3000   # new map ("move house") every N steps; 0 = never
+    caregiver: bool = False      # Phase 7: a caregiver sometimes names a visible object
+    speak_prob: float = 0.25
 
 
 @dataclass

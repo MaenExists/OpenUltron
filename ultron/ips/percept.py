@@ -94,6 +94,21 @@ class ProprioAdapter:
         return Tokens(torch.from_numpy(f), self.pos, torch.from_numpy(sal))
 
 
+class TextAdapter:
+    """Heard words as raw bytes (no pretrained tokenizer): one token per byte, one-hot over 256 values."""
+    name = "text"
+
+    def __init__(self, length: int):
+        self.n_tokens = length
+        self.feat_dim = 256
+        self.pos = torch.arange(length)
+
+    def __call__(self, utter: np.ndarray) -> Tokens:
+        feats = np.eye(256, dtype=np.float32)[utter.astype(np.int64)]
+        sal = (utter > 0).astype(np.float32)
+        return Tokens(torch.from_numpy(feats), self.pos, torch.from_numpy(sal))
+
+
 class IPS:
     """Turns raw world output into a Percept. Holds per-sibling sensory state."""
 
@@ -103,6 +118,11 @@ class IPS:
         self.n_envs = n_envs
         self.specs = {self.grid.name: (self.grid.feat_dim, self.grid.n_tokens),
                       self.body.name: (self.body.feat_dim, self.body.n_tokens)}
+        self.text = None
+        if getattr(world_cfg, "caregiver", False):
+            from ultron.world.gridworld import WORD_LEN
+            self.text = TextAdapter(WORD_LEN)
+            self.specs[self.text.name] = (self.text.feat_dim, self.text.n_tokens)
 
     def reset(self, mask=None):
         self.grid.reset(mask)
@@ -117,10 +137,13 @@ class IPS:
             if reset_mask.any():
                 self.reset(reset_mask)
         moved = np.where(bumped, 0, last_action)
-        return Percept({
+        mods = {
             self.grid.name: self.grid(obs["view"], moved),
             self.body.name: self.body(obs["energy"], last_action, bumped.astype(np.float32), ate.astype(np.float32)),
-        })
+        }
+        if self.text is not None:
+            mods[self.text.name] = self.text(obs["utter"])
+        return Percept(mods)
 
     @staticmethod
     def to_record(p: Percept) -> dict:

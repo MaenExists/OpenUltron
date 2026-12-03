@@ -10,8 +10,11 @@ import torch
 
 
 class EpisodicMemory:
-    def __init__(self, n_envs: int, capacity: int, view_cells: int, body_dim: int, hidden: int, seed: int = 0):
+    def __init__(self, n_envs: int, capacity: int, view_cells: int, body_dim: int, hidden: int, seed: int = 0,
+                 text_len: int = 0):
         self.B, self.C = n_envs, capacity
+        self.text_len = text_len
+        self.utter = np.zeros((n_envs, capacity, max(text_len, 1)), np.uint8)
         self.view = np.zeros((n_envs, capacity, view_cells), np.int8)
         self.gsal = np.zeros((n_envs, capacity, view_cells), np.uint8)
         self.body = np.zeros((n_envs, capacity, body_dim), np.float16)
@@ -26,10 +29,12 @@ class EpisodicMemory:
         self.rng = np.random.default_rng(seed)
 
     def nbytes(self) -> int:
-        return sum(a.nbytes for a in (self.view, self.gsal, self.body, self.bsal, self.action, self.reset, self.h, self.err, self.rew))
+        return sum(a.nbytes for a in (self.view, self.gsal, self.body, self.bsal, self.action, self.reset, self.h, self.err, self.rew, self.utter))
 
-    def add(self, view, gsal, body, bsal, action, reset, h_prev, err=None):
+    def add(self, view, gsal, body, bsal, action, reset, h_prev, err=None, utter=None):
         p = self.ptr
+        if utter is not None:
+            self.utter[:, p] = utter
         self.view[:, p] = view.reshape(self.B, -1)
         self.gsal[:, p] = gsal
         self.body[:, p] = body
@@ -72,6 +77,7 @@ class EpisodicMemory:
             "bsal": torch.from_numpy(self.bsal[e, idx].astype(np.float32)),
             "action": torch.from_numpy(self.action[e, idx].astype(np.int64)),
             "reset": torch.from_numpy(self.reset[e, idx]),
+            "utter": torch.from_numpy(self.utter[e, idx].astype(np.int64)),
             "rew": torch.from_numpy(self.rew[e, idx].astype(np.float32)),
             "h0": torch.from_numpy(self.h[envs, start].astype(np.float32)),
             "envs": envs, "idx": idx,
@@ -79,7 +85,7 @@ class EpisodicMemory:
         return out
 
     def state_dict(self):
-        return {k: getattr(self, k) for k in ("view", "gsal", "body", "bsal", "action", "reset", "h", "err", "rew", "ptr", "size")}
+        return {k: getattr(self, k) for k in ("view", "gsal", "body", "bsal", "action", "reset", "h", "err", "rew", "utter", "ptr", "size")}
 
     def load_state_dict(self, s):
         for k, v in s.items():

@@ -54,11 +54,12 @@ class Cortex(nn.Module):
         super().__init__()
         self.cfg = cfg
         self.view_cells = specs["grid"][1]
+        self.text_len = specs["text"][1] if "text" in specs else 0
         self.enc = PerceptEncoder(specs, cfg.d, cfg.heads, cfg.layers, cfg.ff, spatial=cfg.spatial)
         self.gru = nn.GRUCell(cfg.d, cfg.hidden)
         self.head = nn.Sequential(
             nn.Linear(cfg.hidden + N_ACTIONS, 256), nn.GELU(),
-            nn.Linear(256, self.view_cells * N_CELL_TYPES + 3),
+            nn.Linear(256, self.view_cells * N_CELL_TYPES + 3 + self.text_len * 256),
         )
         # Phase 5 (imagination): predict the next *latent* percept and the felt reward,
         # so Ultron can roll its mind forward without sensing.
@@ -74,9 +75,11 @@ class Cortex(nn.Module):
 
     def predict(self, h, action):
         out = self.head(torch.cat([h, F.one_hot(action, N_ACTIONS).float()], -1))
-        grid = out[:, : self.view_cells * N_CELL_TYPES].view(-1, self.view_cells, N_CELL_TYPES)
-        body = out[:, self.view_cells * N_CELL_TYPES:]
-        return grid, body  # body: [energy, bumped_logit, ate_logit]
+        g = self.view_cells * N_CELL_TYPES
+        grid = out[:, :g].view(-1, self.view_cells, N_CELL_TYPES)
+        body = out[:, g:g + 3]
+        text = out[:, g + 3:].view(-1, self.text_len, 256) if self.text_len else None
+        return grid, body, text  # body: [energy, bumped_logit, ate_logit]; text: next heard bytes
 
     def imagine_step(self, h, action):
         ha = torch.cat([h, F.one_hot(action, N_ACTIONS).float()], -1)
@@ -88,13 +91,15 @@ class Cortex(nn.Module):
     def error(pred, target, reduce=True, weight=None):
         """Prediction error in nats per transition. target: (view_idx (M,N), body (M,8)).
         weight: optional (M,N) per-cell weights (innate attention)."""
-        grid, body = pred
-        view, tb = target
+        grid, body, text = pred
+        view, tb = target[0], target[1]
         ce = F.cross_entropy(grid.transpose(1, 2), view, reduction="none")                  # (M,N)
         ce = (ce * weight).sum(1) if weight is not None else ce.sum(1)
         e = (body[:, 0] - tb[:, 0]) ** 2 * 10.0
         e = e + F.binary_cross_entropy_with_logits(body[:, 1], tb[:, -2], reduction="none")
         e = e + F.binary_cross_entropy_with_logits(body[:, 2], tb[:, -1], reduction="none")
+        if text is not None and len(target) > 2:
+            e = e + F.cross_entropy(text.transpose(1, 2), target[2], reduction="none").sum(1)
         tot = ce + e
         return tot.mean() if reduce else tot
 
