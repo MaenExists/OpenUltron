@@ -1,0 +1,133 @@
+"""Configuration: nested dataclasses with YAML overrides."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, asdict, fields, is_dataclass
+from pathlib import Path
+
+import yaml
+
+
+@dataclass
+class WorldCfg:
+    size: int = 12               # full grid incl. border walls
+    view: int = 5                # egocentric view (odd)
+    n_food: int = 4
+    wall_density: float = 0.10
+    n_balls: int = 1
+    energy_max: float = 100.0
+    energy_decay: float = 1.0
+    food_value: float = 30.0
+    relocate_every: int = 3000   # new map ("move house") every N steps; 0 = never
+
+
+@dataclass
+class CortexCfg:
+    d: int = 64
+    heads: int = 4
+    layers: int = 2
+    ff: int = 128
+    hidden: int = 128            # recurrent state size
+    seq_len: int = 16
+    batch: int = 32
+    lr: float = 1e-3
+    snapshot_every: int = 25     # updates between "old self" snapshots (learning progress)
+
+
+@dataclass
+class InnateCfg:
+    w_novelty: float = 0.5
+    w_progress: float = 10.0
+    w_surprise: float = 0.1
+    w_homeostasis: float = 1.0
+    death_penalty: float = 1.0
+    boredom_window: int = 2000
+    boredom_entropy_boost: float = 3.0
+    reflexes: bool = True
+    reflex_strength: float = 2.0
+    reflex_halflife: int = 200_000  # steps; infant reflexes fade with age
+    novelty_decay: float = 0.9999
+
+
+@dataclass
+class PolicyCfg:
+    rollout: int = 32
+    gamma: float = 0.97
+    lam: float = 0.95
+    lr: float = 7e-4
+    entropy: float = 0.01
+    value_coef: float = 0.5
+    hidden: int = 128
+
+
+@dataclass
+class MemoryCfg:
+    capacity_per_env: int = 20_000   # steps kept per sibling
+    sleep_every: int = 20_000        # env-steps (per sibling) between sleeps
+    sleep_updates: int = 100
+
+
+@dataclass
+class LifeCfg:
+    n_envs: int = 32                 # siblings sharing one brain
+    total_steps: int = 2_000_000     # per sibling
+    wm_updates_per_rollout: int = 1
+    log_every: int = 2000
+    checkpoint_every: int = 50_000
+    threads: int = 2
+    seed: int = 0
+    min_free_mb: int = 300           # memory guard
+    curiosity: bool = True           # ablation switch
+
+
+@dataclass
+class Config:
+    name: str = "v0"
+    world: WorldCfg = field(default_factory=WorldCfg)
+    cortex: CortexCfg = field(default_factory=CortexCfg)
+    innate: InnateCfg = field(default_factory=InnateCfg)
+    policy: PolicyCfg = field(default_factory=PolicyCfg)
+    memory: MemoryCfg = field(default_factory=MemoryCfg)
+    life: LifeCfg = field(default_factory=LifeCfg)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _merge(obj, overrides: dict):
+    for k, v in overrides.items():
+        if not hasattr(obj, k):
+            raise KeyError(f"unknown config key: {k}")
+        cur = getattr(obj, k)
+        if is_dataclass(cur) and isinstance(v, dict):
+            _merge(cur, v)
+        else:
+            typ = type(cur)
+            setattr(obj, k, typ(v) if typ in (int, float, bool, str) else v)
+    return obj
+
+
+def load(path: str | Path | None = None, overrides: dict | None = None) -> Config:
+    cfg = Config()
+    if path:
+        data = yaml.safe_load(Path(path).read_text()) or {}
+        _merge(cfg, data)
+    if overrides:
+        _merge(cfg, overrides)
+    return cfg
+
+
+def parse_dotted(pairs: list[str]) -> dict:
+    """['life.n_envs=8', 'name=x'] -> nested dict."""
+    out: dict = {}
+    for p in pairs:
+        key, val = p.split("=", 1)
+        try:
+            val = yaml.safe_load(val)
+        except yaml.YAMLError:
+            pass
+        d = out
+        parts = key.split(".")
+        for part in parts[:-1]:
+            d = d.setdefault(part, {})
+        d[parts[-1]] = val
+    return out

@@ -1,0 +1,81 @@
+"""Cortex: Ultron's world model. Learned from random weights, online, for its whole life.
+
+  percept tokens --(per-modality projection + position + salience)--> transformer --> z_t
+  z_t --GRU--> h_t                       (recurrent state: memory of what it has seen)
+  [h_t, a_t] --head--> prediction of the next percept
+
+It predicts what it will *sense* next. Its prediction error is both its learning signal and
+the raw material for the innate curiosity drive.
+"""
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from ultron.world.gridworld import N_ACTIONS, N_CELL_TYPES
+
+
+class PerceptEncoder(nn.Module):
+    def __init__(self, specs: dict[str, tuple[int, int]], d: int, heads: int, layers: int, ff: int):
+        super().__init__()
+        self.names = list(specs)
+        self.proj = nn.ModuleDict({k: nn.Linear(f, d) for k, (f, n) in specs.items()})
+        self.pos = nn.ParameterDict({k: nn.Parameter(torch.randn(n, d) * 0.02) for k, (f, n) in specs.items()})
+        self.modality = nn.ParameterDict({k: nn.Parameter(torch.randn(d) * 0.02) for k in specs})
+        self.sal = nn.Parameter(torch.randn(d) * 0.02)
+        self.cls = nn.Parameter(torch.randn(1, 1, d) * 0.02)
+        layer = nn.TransformerEncoderLayer(d, heads, ff, dropout=0.0, batch_first=True, norm_first=True)
+        self.tf = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
+        self.norm = nn.LayerNorm(d)
+
+    def forward(self, feats: dict[str, torch.Tensor], sal: dict[str, torch.Tensor]) -> torch.Tensor:
+        """feats[k]: (M, N_k, F_k), sal[k]: (M, N_k) -> z: (M, d)"""
+        toks = []
+        for k in self.names:
+            t = self.proj[k](feats[k]) + self.pos[k] + self.modality[k] + sal[k].unsqueeze(-1) * self.sal
+            toks.append(t)
+        x = torch.cat([self.cls.expand(toks[0].shape[0], -1, -1)] + toks, dim=1)
+        x = self.tf(x)
+        return self.norm(x[:, 0])
+
+
+class Cortex(nn.Module):
+    def __init__(self, specs, cfg):
+        super().__init__()
+        self.cfg = cfg
+        self.view_cells = specs["grid"][1]
+        self.enc = PerceptEncoder(specs, cfg.d, cfg.heads, cfg.layers, cfg.ff)
+        self.gru = nn.GRUCell(cfg.d, cfg.hidden)
+        self.head = nn.Sequential(
+            nn.Linear(cfg.hidden + N_ACTIONS, 256), nn.GELU(),
+            nn.Linear(256, self.view_cells * N_CELL_TYPES + 3),
+        )
+
+    # ------------------------------------------------------------------ core
+    def encode(self, feats, sal):
+        return self.enc(feats, sal)
+
+    def step(self, z, h):
+        return self.gru(z, h)
+
+    def predict(self, h, action):
+        out = self.head(torch.cat([h, F.one_hot(action, N_ACTIONS).float()], -1))
+        grid = out[:, : self.view_cells * N_CELL_TYPES].view(-1, self.view_cells, N_CELL_TYPES)
+        body = out[:, self.view_cells * N_CELL_TYPES:]
+        return grid, body  # body: [energy, bumped_logit, ate_logit]
+
+    @staticmethod
+    def error(pred, target, reduce=True):
+        """Prediction error in nats per transition. target: (view_idx (M,N), body (M,8))."""
+        grid, body = pred
+        view, tb = target
+        ce = F.cross_entropy(grid.transpose(1, 2), view, reduction="none").sum(1)          # (M,)
+        e = (body[:, 0] - tb[:, 0]) ** 2 * 10.0
+        e = e + F.binary_cross_entropy_with_logits(body[:, 1], tb[:, -2], reduction="none")
+        e = e + F.binary_cross_entropy_with_logits(body[:, 2], tb[:, -1], reduction="none")
+        tot = ce + e
+        return tot.mean() if reduce else tot
+
+    def init_hidden(self, n):
+        return torch.zeros(n, self.cfg.hidden)

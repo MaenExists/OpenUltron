@@ -1,0 +1,376 @@
+"""Ultron's life: the lifelong wake/sleep loop.
+
+There is no separate training and inference. Every step Ultron senses, predicts, feels its
+innate drives, acts, remembers, and learns. Periodically it sleeps: it replays surprising
+memories into its cortex and saves its whole state to disk.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from ultron import persistence
+from ultron.cortex.world_model import Cortex
+from ultron.innate.core import InnateCore
+from ultron.ips.percept import IPS
+from ultron.memory.replay import EpisodicMemory
+from ultron.policy.actor_critic import ActorCritic, a2c_loss, gae
+from ultron.world.gridworld import BALL, GridWorld, N_ACTIONS
+
+
+def _percept_tensors(p):
+    feats = {k: t.features for k, t in p.modalities.items()}
+    sal = {k: t.salience for k, t in p.modalities.items()}
+    return feats, sal
+
+
+def _target(p):
+    g = p.modalities["grid"].features.argmax(-1)          # (B, N)
+    body = p.modalities["body"].features[:, 0]            # (B, 8)
+    return g, body
+
+
+class Brain(torch.nn.Module):
+    """Everything learnable. The innate core is deliberately *not* in here."""
+
+    def __init__(self, specs, cfg):
+        super().__init__()
+        self.cortex = Cortex(specs, cfg.cortex)
+        self.policy = ActorCritic(cfg.cortex.hidden + cfg.cortex.d, cfg.policy.hidden)
+
+
+def _seq_batch_to_feats(batch, N):
+    """Replay batch (b, T+1, ...) -> flattened modality dicts for the encoder."""
+    b, T1 = batch["view"].shape[:2]
+    view = batch["view"].reshape(b * T1, N)
+    feats = {"grid": F.one_hot(view, 4).float(), "body": batch["body"].reshape(b * T1, 1, -1)}
+    sal = {"grid": batch["gsal"].reshape(b * T1, N), "body": batch["bsal"].reshape(b * T1, 1)}
+    return feats, sal, view.view(b, T1, N), batch["body"]
+
+
+class Ultron:
+    def __init__(self, cfg, run_dir: str | Path, eval_hook=None):
+        self.cfg = cfg
+        L = cfg.life
+        torch.manual_seed(L.seed)
+        torch.set_num_threads(L.threads)
+        self.dir = Path(run_dir)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.world = GridWorld(cfg.world, L.n_envs, seed=L.seed)
+        self.ips = IPS(cfg.world, L.n_envs)
+        self.brain = Brain(self.ips.specs, cfg)
+        self.old_cortex = copy.deepcopy(self.brain.cortex).requires_grad_(False)
+        self.innate = InnateCore(cfg.innate, L.n_envs, cfg.world.view, curiosity=L.curiosity)
+        self.N = self.ips.grid.n_tokens
+        self.memory = EpisodicMemory(L.n_envs, cfg.memory.capacity_per_env, self.N, self.ips.body.feat_dim,
+                                     cfg.cortex.hidden, seed=L.seed)
+        self.opt_wm = torch.optim.Adam(self.brain.cortex.parameters(), lr=cfg.cortex.lr)
+        self.opt_pi = torch.optim.Adam(self.brain.policy.parameters(), lr=cfg.policy.lr)
+        self.guard = persistence.MemoryGuard(L.min_free_mb)
+        self.rng = np.random.default_rng(L.seed + 1)
+        self.eval_hook = eval_hook
+
+        self.steps = 0          # per-sibling steps lived
+        self.wm_updates = 0
+        self.sleeps = 0
+        self._fresh_start()
+        self.log_f = None
+        self.stats = {}
+
+    # --------------------------------------------------------------- state
+    def _fresh_start(self):
+        B, H = self.cfg.life.n_envs, self.cfg.cortex.hidden
+        self.obs = self.world.reset()
+        self.ips.reset()
+        self.info = None
+        self.last_action = np.zeros(B, np.int64)
+        self.h = torch.zeros(B, H)
+        self.h_old = torch.zeros(B, H)
+        self.pred = None
+        self.pred_old = None
+
+    def state_dict(self):
+        return {
+            "cfg": self.cfg.to_dict(), "brain": self.brain.state_dict(), "old_cortex": self.old_cortex.state_dict(),
+            "opt_wm": self.opt_wm.state_dict(), "opt_pi": self.opt_pi.state_dict(),
+            "innate": self.innate.state_dict(), "memory": self.memory.state_dict(), "world": self.world.state_dict(),
+            "steps": self.steps, "wm_updates": self.wm_updates, "sleeps": self.sleeps,
+            "obs": self.obs, "last_action": self.last_action, "h": self.h, "h_old": self.h_old,
+            "ips_prev": self.ips.grid.prev, "torch_rng": torch.get_rng_state(), "rng": self.rng.bit_generator.state,
+        }
+
+    def load_state_dict(self, s):
+        self.brain.load_state_dict(s["brain"])
+        self.old_cortex.load_state_dict(s["old_cortex"])
+        self.opt_wm.load_state_dict(s["opt_wm"])
+        self.opt_pi.load_state_dict(s["opt_pi"])
+        self.innate.load_state_dict(s["innate"])
+        self.memory.load_state_dict(s["memory"])
+        self.world.load_state_dict(s["world"])
+        for k in ("steps", "wm_updates", "sleeps", "obs", "last_action", "h", "h_old"):
+            setattr(self, k, s[k])
+        self.ips.grid.prev = s["ips_prev"]
+        torch.set_rng_state(s["torch_rng"])
+        self.rng.bit_generator.state = s["rng"]
+        self.info = None
+        self.pred = self.pred_old = None
+
+    def save(self):
+        persistence.save(self.dir / "ultron.pt", self.state_dict())
+
+    def try_resume(self) -> bool:
+        s = persistence.load(self.dir / "ultron.pt")
+        if s is None:
+            return False
+        self.load_state_dict(s)
+        return True
+
+    # --------------------------------------------------------------- learning
+    def learn_world(self, batch_size=None, prioritized=False):
+        c = self.cfg.cortex
+        batch = self.memory.sample(batch_size or c.batch, c.seq_len, recent=None, prioritized=prioritized)
+        if batch is None:
+            return None
+        cx = self.brain.cortex
+        b, T1 = batch["view"].shape[:2]
+        feats, sal, view, body = _seq_batch_to_feats(batch, self.N)
+        z = cx.encode(feats, sal).view(b, T1, -1)
+        h = batch["h0"]
+        errs, preds = [], []
+        for t in range(T1 - 1):
+            h = cx.step(z[:, t], h)
+            pred = cx.predict(h, batch["action"][:, t])
+            errs.append(cx.error(pred, (view[:, t + 1], body[:, t + 1]), reduce=False))
+            preds.append(pred[0].argmax(-1))
+        err = torch.stack(errs, 1)                                     # (b, T)
+        mask = (~batch["reset"][:, 1:]).float()
+        loss = (err * mask).sum() / mask.sum().clamp(min=1)
+        self.opt_wm.zero_grad()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(cx.parameters(), 5.0)
+        self.opt_wm.step()
+        self.wm_updates += 1
+        if self.wm_updates % c.snapshot_every == 0:
+            self.old_cortex.load_state_dict(cx.state_dict())
+            self.h_old = self.h.clone()
+        # priorities + metrics
+        with torch.no_grad():
+            e0 = err[:, 0].numpy().astype(np.float16)
+            self.memory.err[batch["envs"], batch["idx"][:, 0]] = e0
+            pv = torch.stack(preds, 1)
+            tv = view[:, 1:]
+            m = mask.bool().unsqueeze(-1).expand_as(tv)
+            prev = view[:, :-1]
+            ball = (tv == BALL) & m
+            changed = (tv != prev) & m
+            return {"wm_loss": loss.item(),
+                    "cell_acc": ((pv == tv) & m).sum().item() / max(m.sum().item(), 1),
+                    "ball_recall": ((pv == tv) & ball).sum().item() / max(ball.sum().item(), 1),
+                    "changed_acc": ((pv == tv) & changed).sum().item() / max(changed.sum().item(), 1)}
+
+    def sleep(self):
+        """Replay surprising memories into the cortex, then checkpoint."""
+        t = time.time()
+        stats = None
+        for _ in range(self.cfg.memory.sleep_updates):
+            stats = self.learn_world(batch_size=self.cfg.cortex.batch * 2, prioritized=True) or stats
+        self.sleeps += 1
+        self.save()
+        self.log({"event": "sleep", "sleep_s": round(time.time() - t, 1), **(stats or {})})
+
+    # --------------------------------------------------------------- acting
+    @torch.inference_mode()
+    def _sense(self):
+        p = self.ips(self.obs, self.last_action, self.info)
+        feats, sal = _percept_tensors(p)
+        cx = self.brain.cortex
+        cx.eval()
+        h_prev = self.h
+        z = cx.encode(feats, sal)
+        self.h = cx.step(z, self.h)
+        cx.train()
+        return p, feats, sal, z.clone(), h_prev
+
+    @torch.no_grad()
+    def _feel(self, roll):
+        """Batched innate evaluation of a finished rollout: prediction errors -> drives -> rewards."""
+        cx, ox = self.brain.cortex, self.old_cortex
+        T, B = len(roll["a"]), self.cfg.life.n_envs
+        A = torch.stack(roll["a"])                                   # (T,B)
+        Hs = torch.stack(roll["h"])                                  # (T,B,H)
+        tgt_view = torch.from_numpy(np.stack(roll["next_view"]).reshape(T, B, -1))
+        tb = torch.zeros(T, B, self.ips.body.feat_dim)
+        tb[..., 0] = torch.from_numpy(np.stack(roll["next_energy"]))
+        tb[..., -2] = torch.from_numpy(np.stack(roll["bumped"]).astype(np.float32))
+        tb[..., -1] = torch.from_numpy(np.stack(roll["ate"]).astype(np.float32))
+        e_now = cx.error(cx.predict(Hs.flatten(0, 1), A.flatten()),
+                         (tgt_view.flatten(0, 1), tb.flatten(0, 1)), reduce=False).view(T, B).numpy()
+        if self.cfg.life.curiosity:
+            ox.eval()
+            names = roll["feats"][0].keys()
+            fe = {k: torch.cat([f[k] for f in roll["feats"]]) for k in names}
+            sa = {k: torch.cat([f[k] for f in roll["sal"]]) for k in names}
+            zo = ox.encode(fe, sa).view(T, B, -1)
+            ho, hs = self.h_old, []
+            for t in range(T):
+                ho = ox.step(zo[t], ho)
+                hs.append(ho)
+            self.h_old = ho
+            e_old = ox.error(ox.predict(torch.cat(hs), A.flatten()),
+                             (tgt_view.flatten(0, 1), tb.flatten(0, 1)), reduce=False).view(T, B).numpy()
+        else:
+            e_old = e_now
+        R = []
+        comps = {k: 0.0 for k in ("novelty", "progress", "surprise", "homeostasis")}
+        for t in range(T):
+            reset = roll["reset_next"][t]
+            en, eo = np.where(reset, 0.0, e_now[t]), np.where(reset, 0.0, e_old[t])
+            r, comp = self.innate.reward(roll["next_view"][t], roll["next_energy"][t], roll["died"][t], en, eo)
+            R.append(torch.from_numpy(r))
+            self.memory.err[:, roll["mem_pos"][t]] = en.astype(np.float16)
+            for k in comps:
+                comps[k] += float(comp[k].mean()) / T
+        comps["err"] = float(e_now.mean())
+        comps["reward"] = float(np.mean([r.mean().item() for r in R]))
+        return torch.stack(R), comps
+
+    def live(self, steps: int | None = None):
+        L, P = self.cfg.life, self.cfg.policy
+        steps = steps or L.total_steps
+        self.log_f = open(self.dir / "metrics.jsonl", "a")
+        B = L.n_envs
+        keys = ("x", "bias", "a", "ent_w", "h", "feats", "sal", "next_view", "next_energy", "died", "reset_next",
+                "bumped", "ate", "mem_pos")
+        roll = {k: [] for k in keys}
+        acc_keys = ("reward", "novelty", "progress", "surprise", "homeostasis", "err", "ate", "died", "bumped")
+        acc = {k: 0.0 for k in acc_keys}
+        n_roll = n_step = 0
+        wm_stats = {}
+        t0 = time.time()
+        end = self.steps + steps
+        while self.steps < end:
+            p, feats, sal, z, h_prev = self._sense()
+            reset_now = (self.info["died"] | self.info["new_map"]) if self.info else np.ones(B, bool)
+            x = torch.cat([self.h, z], -1)
+
+            # --- feel + learn when a rollout is complete
+            if len(roll["a"]) == P.rollout:
+                R, comps = self._feel(roll)
+                self._update_policy(roll, R, x)
+                for _ in range(L.wm_updates_per_rollout):
+                    wm_stats = self.learn_world() or wm_stats
+                for k, v in comps.items():
+                    acc[k] += v
+                n_roll += 1
+                roll = {k: [] for k in keys}
+
+            # --- act
+            bias = torch.from_numpy(self.innate.reflex_bias(self.obs["view"], self.obs["energy"]))
+            with torch.no_grad():
+                logits, _ = self.brain.policy(x, bias)
+                a = torch.distributions.Categorical(logits=logits).sample()
+            ent_w = P.entropy * (1.0 + self.cfg.innate.boredom_entropy_boost * self.innate.boredom())
+
+            # --- remember
+            gm = p.modalities
+            roll["mem_pos"].append(self.memory.ptr)
+            self.memory.add(self.obs["view"], gm["grid"].salience.numpy().astype(np.uint8),
+                            gm["body"].features[:, 0].numpy(), gm["body"].salience.numpy().astype(np.uint8),
+                            a.numpy(), reset_now, h_prev.numpy())
+
+            # --- world moves on
+            self.last_action = a.numpy()
+            self.obs, self.info = self.world.step(self.last_action)
+            self.steps += 1
+            for k, v in (("x", x), ("bias", bias), ("a", a), ("ent_w", torch.from_numpy(ent_w.astype(np.float32))),
+                         ("h", self.h), ("feats", feats), ("sal", sal), ("next_view", self.obs["view"]),
+                         ("next_energy", self.obs["energy"].copy()), ("died", self.info["died"]),
+                         ("reset_next", self.info["died"] | self.info["new_map"]),
+                         ("bumped", self.info["bumped"]), ("ate", self.info["ate"])):
+                roll[k].append(v)
+            for k in ("ate", "died", "bumped"):
+                acc[k] += float(self.info[k].mean())
+            n_step += 1
+
+            if self.steps % L.log_every == 0 and n_roll:
+                dt = time.time() - t0
+                rec = {"event": "log", "steps": self.steps, "sps": round(L.log_every * B / dt),
+                       **{k: round(acc[k] / n_roll, 4) for k in acc_keys[:6]},
+                       **{k: round(acc[k] / n_step * 1000, 2) for k in ("ate", "died", "bumped")},
+                       **{k: round(v, 4) for k, v in wm_stats.items()},
+                       "boredom": round(float(self.innate.boredom().mean()), 3),
+                       "reflex": round(self.cfg.innate.reflex_strength * 0.5 ** (self.innate.age / self.cfg.innate.reflex_halflife), 3),
+                       "rss_mb": round(self.guard.rss_mb()), "free_mb": round(self.guard.free_mb())}
+                self.log(rec)
+                acc = {k: 0.0 for k in acc}; n_roll = n_step = 0; t0 = time.time()
+                if not self.guard.ok():
+                    self.log({"event": "memory_guard_stop", "free_mb": self.guard.free_mb()})
+                    self.save()
+                    return "memory_guard"
+            if self.steps % self.cfg.memory.sleep_every == 0:
+                self.sleep()
+                if self.eval_hook:
+                    self.eval_hook(self)
+                t0 = time.time()
+        self.save()
+        return "done"
+
+    def _update_policy(self, roll, R, x_last):
+        P = self.cfg.policy
+        X = torch.stack(roll["x"])                 # (T, B, D)
+        bias = torch.stack(roll["bias"])
+        A = torch.stack(roll["a"])
+        W = torch.stack(roll["ent_w"])
+        with torch.no_grad():
+            _, V = self.brain.policy(X, bias)
+            _, v_last = self.brain.policy(x_last, None)
+            adv, ret = gae(R, V, v_last, P.gamma, P.lam)
+        loss, st = a2c_loss(self.brain.policy, X.flatten(0, 1), bias.flatten(0, 1), A.flatten(),
+                            adv.flatten(), ret.flatten(), W.flatten(), P.value_coef)
+        self.opt_pi.zero_grad()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(self.brain.policy.parameters(), 1.0)
+        self.opt_pi.step()
+
+    def log(self, rec: dict):
+        rec = {"t": round(time.time()), **rec}
+        line = json.dumps(rec, default=float)
+        print(line, flush=True)
+        if self.log_f:
+            self.log_f.write(line + "\n")
+            self.log_f.flush()
+
+
+class UltronAgent:
+    """Frozen view of Ultron's brain for milestone evaluation (no learning, own senses)."""
+    name = "ultron"
+
+    def __init__(self, ultron: Ultron, greedy: bool = False):
+        self.u = ultron
+        self.greedy = greedy
+
+    def reset(self, n):
+        self.n = n
+        self.ips = IPS(self.u.cfg.world, n)
+        self.h = torch.zeros(n, self.u.cfg.cortex.hidden)
+        self.last = np.zeros(n, np.int64)
+        self.prev_obs = None
+
+    @torch.no_grad()
+    def act(self, obs, info=None):
+        p = self.ips(obs, self.last, info)
+        feats, sal = _percept_tensors(p)
+        cx = self.u.brain.cortex
+        z = cx.encode(feats, sal)
+        self.h = cx.step(z, self.h)
+        bias = torch.from_numpy(self.u.innate.reflex_bias(obs["view"], obs["energy"]))
+        logits, _ = self.u.brain.policy(torch.cat([self.h, z], -1), bias)
+        a = logits.argmax(-1) if self.greedy else torch.distributions.Categorical(logits=logits).sample()
+        self.last = a.numpy()
+        return self.last

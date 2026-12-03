@@ -1,0 +1,85 @@
+"""Episodic memory: a per-sibling ring buffer of lived experience, used for learning and sleep.
+
+Stores compact raw percepts (not tensors) plus the recurrent state the cortex had at each step,
+so a remembered sequence can be replayed starting from the right "state of mind".
+"""
+from __future__ import annotations
+
+import numpy as np
+import torch
+
+
+class EpisodicMemory:
+    def __init__(self, n_envs: int, capacity: int, view_cells: int, body_dim: int, hidden: int, seed: int = 0):
+        self.B, self.C = n_envs, capacity
+        self.view = np.zeros((n_envs, capacity, view_cells), np.int8)
+        self.gsal = np.zeros((n_envs, capacity, view_cells), np.uint8)
+        self.body = np.zeros((n_envs, capacity, body_dim), np.float16)
+        self.bsal = np.zeros((n_envs, capacity, 1), np.uint8)
+        self.action = np.zeros((n_envs, capacity), np.int8)
+        self.reset = np.zeros((n_envs, capacity), bool)       # obs at this step follows a teleport
+        self.h = np.zeros((n_envs, capacity, hidden), np.float16)  # cortex state *before* this obs
+        self.err = np.ones((n_envs, capacity), np.float16)    # last known prediction error (priority)
+        self.ptr = 0
+        self.size = 0
+        self.rng = np.random.default_rng(seed)
+
+    def nbytes(self) -> int:
+        return sum(a.nbytes for a in (self.view, self.gsal, self.body, self.bsal, self.action, self.reset, self.h, self.err))
+
+    def add(self, view, gsal, body, bsal, action, reset, h_prev, err=None):
+        p = self.ptr
+        self.view[:, p] = view.reshape(self.B, -1)
+        self.gsal[:, p] = gsal
+        self.body[:, p] = body
+        self.bsal[:, p] = bsal
+        self.action[:, p] = action
+        self.reset[:, p] = reset
+        self.h[:, p] = h_prev
+        if err is not None:
+            self.err[:, p] = err
+        self.ptr = (p + 1) % self.C
+        self.size = min(self.size + 1, self.C)
+
+    def set_error(self, idx_back: int, err):
+        """Write the prediction error for the transition that started `idx_back` steps ago."""
+        self.err[:, (self.ptr - idx_back) % self.C] = err
+
+    def sample(self, batch: int, T: int, recent: int | None = None, prioritized: bool = False):
+        """Sequences of T+1 consecutive steps. Returns dict of torch tensors (batch, T+1, ...)."""
+        avail = self.size - (T + 1)
+        if avail <= 0:
+            return None
+        lo = 0 if recent is None else max(0, avail - recent)
+        envs = self.rng.integers(self.B, size=batch)
+        if prioritized:
+            # sample start offsets proportional to stored error of the first transition
+            offs = np.arange(lo, avail)
+            starts_abs = (self.ptr - self.size + offs) % self.C
+            pri = self.err[envs[:, None], starts_abs[None, :]].astype(np.float64) + 1e-3
+            pri /= pri.sum(1, keepdims=True)
+            choice = np.array([self.rng.choice(len(offs), p=pri[i]) for i in range(batch)])
+            off = offs[choice]
+        else:
+            off = self.rng.integers(lo, avail, size=batch)
+        start = (self.ptr - self.size + off) % self.C
+        idx = (start[:, None] + np.arange(T + 1)[None]) % self.C
+        e = envs[:, None]
+        out = {
+            "view": torch.from_numpy(self.view[e, idx].astype(np.int64)),
+            "gsal": torch.from_numpy(self.gsal[e, idx].astype(np.float32)),
+            "body": torch.from_numpy(self.body[e, idx].astype(np.float32)),
+            "bsal": torch.from_numpy(self.bsal[e, idx].astype(np.float32)),
+            "action": torch.from_numpy(self.action[e, idx].astype(np.int64)),
+            "reset": torch.from_numpy(self.reset[e, idx]),
+            "h0": torch.from_numpy(self.h[envs, start].astype(np.float32)),
+            "envs": envs, "idx": idx,
+        }
+        return out
+
+    def state_dict(self):
+        return {k: getattr(self, k) for k in ("view", "gsal", "body", "bsal", "action", "reset", "h", "err", "ptr", "size")}
+
+    def load_state_dict(self, s):
+        for k, v in s.items():
+            setattr(self, k, v)

@@ -1,0 +1,9 @@
+[project]
+name = "openultron"
+version = "0.0.1"
+description = "Ultron: a baby AGI that learns from experience, driven by hand-coded innate drives"
+requires-python = ">=3.12"
+dependencies = ["torch", "numpy", "pyyaml", "psutil"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
