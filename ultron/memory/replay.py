@@ -52,16 +52,15 @@ class EpisodicMemory:
         if avail <= 0:
             return None
         lo = 0 if recent is None else max(0, avail - recent)
-        envs = self.rng.integers(self.B, size=batch)
         if prioritized:
-            # sample start offsets proportional to stored error of the first transition
+            # one vectorized draw over all (sibling, start) pairs, proportional to stored error
             offs = np.arange(lo, avail)
             starts_abs = (self.ptr - self.size + offs) % self.C
-            pri = self.err[envs[:, None], starts_abs[None, :]].astype(np.float64) + 1e-3
-            pri /= pri.sum(1, keepdims=True)
-            choice = np.array([self.rng.choice(len(offs), p=pri[i]) for i in range(batch)])
-            off = offs[choice]
+            pri = self.err[:, starts_abs].astype(np.float64).ravel() + 1e-3
+            flat = self.rng.choice(pri.size, size=batch, p=pri / pri.sum())
+            envs, off = flat // len(offs), offs[flat % len(offs)]
         else:
+            envs = self.rng.integers(self.B, size=batch)
             off = self.rng.integers(lo, avail, size=batch)
         start = (self.ptr - self.size + off) % self.C
         idx = (start[:, None] + np.arange(T + 1)[None]) % self.C
