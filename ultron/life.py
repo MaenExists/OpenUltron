@@ -20,7 +20,7 @@ from ultron.cortex.world_model import Cortex
 from ultron.innate.core import InnateCore
 from ultron.ips.percept import IPS
 from ultron.memory.replay import EpisodicMemory
-from ultron.policy.actor_critic import ActorCritic, a2c_loss, gae
+from ultron.policy.actor_critic import ActorCritic, TwoStreamActorCritic, a2c_loss, gae
 from ultron.world.gridworld import BALL, GridWorld, N_ACTIONS
 
 
@@ -44,14 +44,19 @@ class Brain(torch.nn.Module):
         self.cortex = Cortex(specs, cfg.cortex)
         self.fast_path = cfg.policy.fast_path
         raw = sum(f * n for f, n in specs.values()) if self.fast_path else 0
-        self.policy = ActorCritic(cfg.cortex.hidden + cfg.cortex.d + raw, cfg.policy.hidden)
+        self.cortex_input = cfg.policy.cortex_input
+        ctx = cfg.cortex.hidden + cfg.cortex.d if self.cortex_input else 0
+        if ctx and raw and cfg.policy.two_stream:
+            self.policy = TwoStreamActorCritic(ctx, raw, cfg.policy.hidden, cfg.policy.gate_init)
+        else:
+            self.policy = ActorCritic(ctx + raw, cfg.policy.hidden)
 
     def policy_input(self, h, z, percept=None):
         """[memory state, cortical summary, (raw percept via the fast pathway)]"""
         if not self.fast_path:
             return torch.cat([h, z], -1)
         raw = torch.cat([t.features.flatten(1) for t in percept.modalities.values()], -1)
-        return torch.cat([h, z, raw], -1)
+        return torch.cat([h, z, raw], -1) if self.cortex_input else raw
 
 
 def _seq_batch_to_feats(batch, N):
@@ -333,6 +338,7 @@ class Ultron:
                        **{k: round(acc[k] / n_step * 1000, 2) for k in ("ate", "died", "bumped")},
                        **{k: round(v, 4) for k, v in wm_stats.items()},
                        **{k: round(v, 4) for k, v in getattr(self, "pi_stats", {}).items()},
+                       **({"gate": round(self.brain.policy.gate.item(), 3)} if hasattr(self.brain.policy, "gate") else {}),
                        "boredom": round(float(self.innate.boredom().mean()), 3),
                        "reflex": round(self.cfg.innate.reflex_strength * 0.5 ** (self.innate.age / self.cfg.innate.reflex_halflife), 3),
                        "rss_mb": round(self.guard.rss_mb()), "free_mb": round(self.guard.free_mb())}
@@ -370,7 +376,8 @@ class Ultron:
 
     def _clip_policy(self):
         pol = self.brain.policy
-        torch.nn.utils.clip_grad_norm_(list(pol.body.parameters()) + list(pol.pi.parameters()), 1.0)
+        actor = [p for n, p in pol.named_parameters() if not n.startswith(("vbody", "v."))]
+        torch.nn.utils.clip_grad_norm_(actor, 1.0)
         torch.nn.utils.clip_grad_norm_(list(pol.vbody.parameters()) + list(pol.v.parameters()), 10.0)
 
     def dream(self) -> dict:

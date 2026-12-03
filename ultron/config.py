@@ -68,6 +68,9 @@ class PolicyCfg:
     hidden: int = 128
     imagine_coef: float = 1.0    # weight of dreamed experience in policy learning
     fast_path: bool = True       # policy also sees the raw percept (subcortical shortcut), not only the cortex
+    cortex_input: bool = True    # policy sees the cortex state [h, z] (ablation switch)
+    two_stream: bool = True      # separate sensory and cortical actor streams, cortex gated in
+    gate_init: float = 0.1
 
 
 @dataclass

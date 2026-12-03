@@ -76,3 +76,37 @@ the prediction loss: innate attention to motion).
 
 **e3 (running)**: spatial latent + salience weighting + new home every 500 steps (more exploration practice),
 with and without Phase 5 imagination.
+
+## 2026-12-04 — e3 and the policy-learning investigation
+
+**e3** (spatial latent + salience loss + new home every 500 steps), 15k steps: coverage 52%, faints 3.7, meals 23.3,
+the same as e2. The imagination arm was *worse* (coverage 41%, 328 bumps/1k): dreaming through an inaccurate
+reward model teaches the wrong things. Imagination is parked until the cortex and reward model are better.
+
+**Key discovery: the learned policy had learned almost nothing.**
+| e3 brain | Coverage | Faints/1k | Bumps/1k |
+|---|---|---|---|
+| sampled actions + reflexes (normal) | 52% | 2.9 | 39 |
+| sampled, reflexes off | 50% | 6.3 | 205 |
+| greedy (most likely action) | **5%** | 6.5 | 1 |
+
+The policy only learned "don't stand still"; its action probabilities barely depended on the state. All competence
+came from random sampling plus the hand-coded reflexes.
+
+**Sanity tests** (no curiosity, no reflexes, hunger only: can it learn to walk to visible food?)
+| Test | Meals/1k after ~12k steps | Learns? |
+|---|---|---|
+| Standalone A2C on raw one-hot view (42 s) | 34–39 | yes |
+| Same, 4× entropy bonus | 35–39 | yes (entropy isn't the problem) |
+| Same, lr 2e-3 | 26, unstable | worse |
+| Ultron, policy on cortex [h, z] only (split actor/critic) | 9 | **no** |
+| Ultron, policy on [h, z] + raw percept | 10.5 | **no** |
+| Ultron, policy on raw percept only | **42** | **yes** |
+
+Bugs and lessons:
+1. A shared actor/critic body let the big value-error gradients swamp the policy gradient under joint
+   clipping. Fixed: separate actor and critic networks, clipped separately.
+2. Feeding drifting cortex features (192 dense dims) alongside the raw percept into one layer stopped learning
+   entirely. The fix being tested: a **two-stream actor**, where the senses drive behaviour and the cortex enters
+   through a learned gate that starts small.
+3. A reward/action alignment test was added (`tests/unit/test_alignment.py`), and it passes.
