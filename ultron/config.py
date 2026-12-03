@@ -67,6 +67,7 @@ class PolicyCfg:
     value_coef: float = 0.5
     hidden: int = 128
     imagine_coef: float = 1.0    # weight of dreamed experience in policy learning
+    fast_path: bool = True       # policy also sees the raw percept (subcortical shortcut), not only the cortex
 
 
 @dataclass

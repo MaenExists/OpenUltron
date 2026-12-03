@@ -42,7 +42,16 @@ class Brain(torch.nn.Module):
     def __init__(self, specs, cfg):
         super().__init__()
         self.cortex = Cortex(specs, cfg.cortex)
-        self.policy = ActorCritic(cfg.cortex.hidden + cfg.cortex.d, cfg.policy.hidden)
+        self.fast_path = cfg.policy.fast_path
+        raw = sum(f * n for f, n in specs.values()) if self.fast_path else 0
+        self.policy = ActorCritic(cfg.cortex.hidden + cfg.cortex.d + raw, cfg.policy.hidden)
+
+    def policy_input(self, h, z, percept=None):
+        """[memory state, cortical summary, (raw percept via the fast pathway)]"""
+        if not self.fast_path:
+            return torch.cat([h, z], -1)
+        raw = torch.cat([t.features.flatten(1) for t in percept.modalities.values()], -1)
+        return torch.cat([h, z, raw], -1)
 
 
 def _seq_batch_to_feats(batch, N):
@@ -274,7 +283,7 @@ class Ultron:
         while self.steps < end:
             p, feats, sal, z, h_prev = self._sense()
             reset_now = (self.info["died"] | self.info["new_map"]) if self.info else np.ones(B, bool)
-            x = torch.cat([self.h, z], -1)
+            x = self.brain.policy_input(self.h, z, p)
 
             # --- feel + learn when a rollout is complete
             if len(roll["a"]) == P.rollout:
@@ -367,6 +376,7 @@ class Ultron:
     def dream(self) -> dict:
         """Phase 5: train the policy on imagined futures rolled out inside the cortex."""
         c, P = self.cfg.cortex, self.cfg.policy
+        assert not P.fast_path, "dreaming with the fast pathway needs imagined percepts (not implemented)"
         h, z = self._dream_starts
         idx = torch.randperm(h.shape[0])[: c.imagine_starts]
         h, z = h[idx], z[idx]
@@ -426,7 +436,7 @@ class UltronAgent:
         z = cx.encode(feats, sal)
         self.h = cx.step(z, self.h)
         bias = torch.from_numpy(self.u.innate.reflex_bias(obs["view"], obs["energy"]))
-        logits, _ = self.u.brain.policy(torch.cat([self.h, z], -1), bias)
+        logits, _ = self.u.brain.policy(self.u.brain.policy_input(self.h, z, p), bias)
         a = logits.argmax(-1) if self.greedy else torch.distributions.Categorical(logits=logits).sample()
         self.last = a.numpy()
         return self.last
