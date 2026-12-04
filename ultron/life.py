@@ -503,6 +503,8 @@ class Ultron:
                 places.new_home(lost)
         if P.path_integration:
             places.visit_pos(envs)
+            if P.w_food_memory:
+                places.see_food(obs["view"], envs)
         else:
             places.visit(obs["view"].reshape(len(envs), -1), envs, P.mask_ball)
 

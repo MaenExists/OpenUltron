@@ -90,6 +90,7 @@ class PolicyCfg:
     reflex_scale: float = 0.25
     w_food_sight: float = 0.0    # innate: when hungry, like views with (predicted) food in them, nearer = better
     path_integration: bool = False  # innate odometry: novelty = visits to the self-tracked position (grid cells)
+    w_food_memory: float = 0.0   # innate: when hungry, pulled toward the nearest remembered food (needs path_integration)
     mask_ball: bool = True       # treat cell type 3 as an unlearnable distractor (gridworld ball); off in real worlds
     habit: bool = False          # System 1 habit net distilled from the planner (supervised)
     plan_prob: float = 0.2       # with a habit: always deliberate on this fraction of steps...

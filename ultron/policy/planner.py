@@ -38,6 +38,7 @@ class PlaceMemory:
         self.counts = np.zeros(self.size, np.float32)
         self.epoch = np.zeros(n_envs, np.uint64)
         self.pos = np.zeros((n_envs, 2), np.int64)   # path integration: position relative to where this home began
+        self.food = [set() for _ in range(n_envs)]    # remembered food positions (same coordinates)
         self._w = None  # per-cell random odd multipliers, sized on first use (any view size)
 
     def keys(self, views: np.ndarray, env_idx: np.ndarray, mask_ball: bool = True) -> np.ndarray:
@@ -60,6 +61,33 @@ class PlaceMemory:
     def new_home(self, mask):
         self.epoch[mask] += np.uint64(1)
         self.pos[mask] = 0
+        for b in np.nonzero(mask)[0]:
+            self.food[b] = set()
+
+    def see_food(self, views, env_idx):
+        """Update food memory from the current views (B, v, v): food seen is remembered, cells seen empty are forgotten."""
+        v = views.shape[-1]; r = v // 2
+        for b, e in enumerate(env_idx):
+            y0, x0 = self.pos[e] - r
+            mem = self.food[e]
+            if mem:   # forget remembered food that is in view but no longer there
+                for p in [p for p in mem if 0 <= p[0] - y0 < v and 0 <= p[1] - x0 < v]:
+                    if views[b, p[0] - y0, p[1] - x0] != FOOD:
+                        mem.discard(p)
+            for dy, dx in zip(*np.nonzero(views[b] == FOOD)):
+                mem.add((int(y0 + dy), int(x0 + dx)))
+
+    def food_pull(self, pos, env_idx):
+        """1 / (1 + distance to the nearest remembered food), 0 when none is remembered. pos (M, 2), env_idx (M,)"""
+        out = np.zeros(len(pos), np.float32)
+        for e in np.unique(env_idx):
+            if not self.food[e]:
+                continue
+            sel = env_idx == e
+            f = np.array(list(self.food[e]))
+            d = np.abs(pos[sel][:, None, :] - f[None]).sum(-1).min(-1)
+            out[sel] = 1.0 / (1.0 + d)
+        return out
 
     # --- innate path integration (grid cells): Ultron knows its own moves and feels its bumps ---
     def move(self, actions, bumped):
@@ -148,6 +176,8 @@ class Planner:
                 moves = (p_bump < 0.5).numpy()[:, None] * ACTIONS[a.numpy()]
                 pos = pos + moves
                 nov = torch.from_numpy(self.places.novelty_pos(pos, env_idx)).float()
+                if c.w_food_memory:
+                    score += disc * c.w_food_memory * hunger * torch.from_numpy(self.places.food_pull(pos, env_idx))
             else:
                 nov = torch.from_numpy(self.places.novelty(p.argmax(-1).numpy(), env_idx, c.mask_ball))
             score += disc * (c.w_food * hunger * p_ate - c.w_pain * p_bump + c.w_novelty * nov + c.w_info * info)

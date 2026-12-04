@@ -52,3 +52,25 @@ def test_checkpoint_resume_identical(tmp_path):
     assert np.array_equal(u.world.grid, u2.world.grid)
     u2.live(64)  # keeps living after resume
     assert u2.steps == 164
+
+
+def test_food_memory_matches_world():
+    """Path-integrated food memory, shifted by the start position, must name cells that really hold food."""
+    import numpy as np
+    from ultron.config import WorldCfg
+    from ultron.policy.planner import PlaceMemory
+    from ultron.world.gridworld import FOOD, GridWorld
+    w = GridWorld(WorldCfg(size=16, n_food=8, relocate_every=0, energy_decay=0.0), 4, seed=3)
+    obs = w.reset()
+    pm = PlaceMemory(4)
+    start = w.agent.copy()
+    rng = np.random.default_rng(0)
+    pm.see_food(obs["view"], np.arange(4))
+    for _ in range(60):
+        a = rng.integers(1, 5, size=4)
+        obs, info = w.step(a)
+        pm.move(a, info["bumped"])
+        pm.see_food(obs["view"], np.arange(4))
+    for b in range(4):
+        for (y, x) in pm.food[b]:
+            assert w.grid[b, start[b, 0] + y, start[b, 1] + x] == FOOD
