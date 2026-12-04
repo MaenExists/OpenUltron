@@ -68,7 +68,9 @@ class Brain(torch.nn.Module):
         self.cortex = FastCortex(specs, cfg.cortex) if cfg.cortex.kind == "fast" else Cortex(specs, cfg.cortex)
         self.plan_mode = cfg.policy.mode == "plan"
         raw_in = sum(f * n for k, (f, n) in specs.items() if k != "text")
-        self.habit = Habit(raw_in) if (self.plan_mode and cfg.policy.habit) else None
+        # with path integration the habit also feels how familiar each reachable spot is (5 numbers)
+        habit_in = raw_in + (N_ACTIONS if cfg.policy.path_integration else 0)
+        self.habit = Habit(habit_in) if (self.plan_mode and cfg.policy.habit) else None
         self.fast_path = cfg.policy.fast_path
         # the fast pathway carries body + vision; words go through the cortex only
         raw = sum(f * n for k, (f, n) in specs.items() if k != "text") if self.fast_path else 0
@@ -512,6 +514,8 @@ class Ultron:
             a, _ = self.planner.act(self.brain.cortex, self.h, self.obs["energy"], bias)
             return a, np.ones(B, bool)
         raw = torch.cat([t.features.flatten(1) for k, t in p.modalities.items() if k != "text"], -1)
+        if P.path_integration:
+            raw = torch.cat([raw, torch.from_numpy(self.planner.places.neighbor_novelty(np.arange(B))).float()], -1)
         with torch.no_grad():
             probs = hb(raw).softmax(-1)
         conf, a_h = probs.max(-1)
@@ -519,10 +523,11 @@ class Ultron:
         a = a_h.numpy().copy()
         if deliberate.any():
             idx = np.nonzero(deliberate)[0]
-            a_p, _ = self.planner.act(self.brain.cortex, self.h[idx], self.obs["energy"][idx], bias[idx],
-                                      env_idx=idx)
+            a_p, score = self.planner.act(self.brain.cortex, self.h[idx], self.obs["energy"][idx], bias[idx],
+                                          env_idx=idx)
             a[idx] = a_p
-            self.habit_buf.append((raw[idx], torch.from_numpy(a_p)))
+            # imitate the planner's whole preference, not its one noisy sample
+            self.habit_buf.append((raw[idx], torch.softmax(score / P.plan_temp, -1)))
         return a, deliberate
 
     def _train_habit(self):
@@ -530,9 +535,16 @@ class Ultron:
             return {}
         X = torch.cat([x for x, _ in self.habit_buf]); Y = torch.cat([y for _, y in self.habit_buf])
         self.habit_buf = []
-        loss = F.cross_entropy(self.brain.habit(X), Y)
-        self.opt_habit.zero_grad(); loss.backward(); self.opt_habit.step()
-        return {"habit_loss": round(loss.item(), 4)}
+        for _ in range(2):
+            loss = F.cross_entropy(self.brain.habit(X), Y)   # soft targets
+            self.opt_habit.zero_grad(); loss.backward(); self.opt_habit.step()
+        with torch.no_grad():
+            pr = self.brain.habit(X).softmax(-1)
+            agree = (pr.argmax(-1) == Y.argmax(-1)).float().mean().item()
+            conf = pr.max(-1).values.mean().item()
+            tgt_conf = Y.max(-1).values.mean().item()
+        return {"habit_loss": round(loss.item(), 4), "habit_agree": round(agree, 3),
+                "habit_conf": round(conf, 3), "planner_conf": round(tgt_conf, 3)}
 
     def _update_policy(self, roll, R, x_last):
         P = self.cfg.policy

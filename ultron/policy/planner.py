@@ -68,6 +68,13 @@ class PlaceMemory:
     def _pos_view(self, pos):
         return (pos + (1 << 20)).astype(np.int64)   # 2 "cells" encode the place: (x, y)
 
+    def neighbor_novelty(self, env_idx):
+        """felt familiarity of the spots one step away (stay, up, down, left, right): (n, 5)"""
+        env_idx = np.asarray(env_idx)
+        pos = self.pos[env_idx][:, None, :] + ACTIONS[None]                          # (n, 5, 2)
+        e = np.repeat(env_idx, N_ACTIONS)
+        return self.novelty_pos(pos.reshape(-1, 2), e).reshape(-1, N_ACTIONS)
+
     def visit_pos(self, env_idx):
         np.add.at(self.counts, self.keys(self._pos_view(self.pos[env_idx]), env_idx, False), 1.0)
 
