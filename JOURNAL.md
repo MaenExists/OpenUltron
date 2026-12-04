@@ -532,3 +532,32 @@ costs more compute: the 8× brain spent 2.5× the CPU of 4× to reach about the 
 and was still fainting 0.75/1k, worse than at 2,000. At the RAM ceiling the biggest brain is both slower per
 CPU-second and no better per step. On this laptop the useful range is **2× (cheapest; real time) to 4× (fewest steps in
 the big world)**; 8× is where the hardware stops paying back.
+
+## Real world at the machine's limit (`scripts/bench_real.py`, `e12_hear`)
+
+Camera rechecked: still all-black frames (mean 0, max 0), so vision cannot be tested on this machine as it is.
+
+**Real-time ceiling for hearing** (microphone produces 15.0–15.1 frames/s; ~30 s per configuration):
+| brain | gazes | scene | frames processed/s | env-steps/s |
+|---|---|---|---|---|
+| 2× | 8 | 24×32 | 11.3 | 91 |
+| **2×** | **16** | 24×32 | 11.0 | **175** |
+| 2× | 8 | 48×64 | 11.7 | 94 |
+| 4× | 8 / 16 | 24×32 | 8.5 / 8.6 | 68 / 137 |
+| 4× | 8 | 48×64 | 8.6 | 69 |
+| 8× | 8 | 24×32 | 3.0 | 24 |
+No configuration processes every frame: even the 2× brain is slightly compute-bound in real time. More gazes are
+nearly free (batched) and so is a 4× finer scene, so the most real experience per second this laptop can take in is
+**2× brain, 16 gazes, 48×64 hearing scene**.
+
+**Hearing life at that limit** (`e12_hear`, 30k steps × 16 gazes = 480k gaze-steps of live sound, ~199 env-steps/s):
+| steps | cell accuracy | copy baseline | where the sound changed |
+|---|---|---|---|
+| 5,000 | 0.773 | 0.553 | 0.857 |
+| 10,000 | 0.809 | 0.611 | 0.863 |
+| 15,000 | 0.806 | 0.576 | 0.852 |
+| 20,000 | 0.803 | 0.566 | 0.858 |
+| 25,000 | 0.811 | 0.593 | 0.860 |
+| 30,000 | **0.797** | 0.569 | **0.851** |
+Against `e11_hear` (8 gazes, 24×32: 0.80 vs 0.57–0.59): the same 21–23-point margin over "nothing changes" on a scene
+with 2× the frequency bands and 2× the time slices, while taking in 2× the real experience per second.
