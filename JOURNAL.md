@@ -421,3 +421,26 @@ innate path integration (grid cells) for novelty, and choosing actions by imagin
 weighing the outcomes with the hand-coded drives.
 Next: richer worlds for bigger brains (camera when the lens is uncovered; sound + vision together), longer
 foresight with a learned value-free search, and a habit that can see place familiarity several steps away.
+
+## Hardware ceiling, measured (`scripts/bench_plan.py`)
+
+Fresh process per configuration, 8 siblings, learning while living, 40 s each; peak RAM = max RSS.
+Real time = keeping up with live audio (8 gazes × ~12 frames/s ≈ 96 env-steps/s).
+
+| world | brain | params | env-steps/s, 1 thread | env-steps/s, 4 threads | peak RAM | real time |
+|---|---|---|---|---|---|---|
+| 12×12 | 1× | 0.53M | 177 | 183 | 0.79 GB | yes |
+| 12×12 | **2×** | 1.25M | 109 | 112 | 1.11 GB | **yes** |
+| 12×12 | 4× | 3.47M | 47 | 53 | 1.76 GB | no |
+| 24×24 | 1× | 0.53M | 169 | 160 | 0.80 GB | yes |
+| 24×24 | **2×** | 1.25M | 102 | 104 | 1.12 GB | **yes** |
+| 24×24 | 4× | 3.47M | 45 | 48 | 1.76 GB | no |
+| 48×48 | 1× | 0.53M | 141 | 133 | 0.80 GB | yes |
+| 48×48 | 2× | 1.25M | 90 | 92 | 1.12 GB | just under |
+
+- The machine (i3, 2 cores / 4 threads, 3.8 GB) runs out of **compute before RAM**: the 4× brain still fits in
+  1.76 GB but runs at half real time.
+- Extra threads add only 3–12%: per-step work is many small operations, not large matrix multiplies.
+- World size barely matters (Ultron only ever processes its 5×5 view) until the 48×48 simulation starts to cost.
+- **The 2× brain is both the most efficient learner (28 CPU-s to competence) and the largest that lives in real
+  time on this laptop.** The two independent limits agree.
