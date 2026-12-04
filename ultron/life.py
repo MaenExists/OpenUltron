@@ -16,7 +16,9 @@ import torch
 import torch.nn.functional as F
 
 from ultron import persistence
+from ultron.cortex.fast import FastCortex
 from ultron.cortex.world_model import Cortex
+from ultron.policy.planner import Habit, Planner
 from ultron.innate.core import InnateCore
 from ultron.ips.percept import IPS
 from ultron.memory.replay import EpisodicMemory
@@ -63,7 +65,10 @@ class Brain(torch.nn.Module):
 
     def __init__(self, specs, cfg):
         super().__init__()
-        self.cortex = Cortex(specs, cfg.cortex)
+        self.cortex = FastCortex(specs, cfg.cortex) if cfg.cortex.kind == "fast" else Cortex(specs, cfg.cortex)
+        self.plan_mode = cfg.policy.mode == "plan"
+        raw_in = sum(f * n for k, (f, n) in specs.items() if k != "text")
+        self.habit = Habit(raw_in) if (self.plan_mode and cfg.policy.habit) else None
         self.fast_path = cfg.policy.fast_path
         # the fast pathway carries body + vision; words go through the cortex only
         raw = sum(f * n for k, (f, n) in specs.items() if k != "text") if self.fast_path else 0
@@ -116,6 +121,10 @@ class Ultron:
         self.opt_wm = torch.optim.Adam(self.brain.cortex.parameters(), lr=cfg.cortex.lr)
         self.opt_pi = torch.optim.Adam(self.brain.policy.parameters(), lr=cfg.policy.lr)
         self.guard = persistence.MemoryGuard(L.min_free_mb)
+        self.planner = Planner(cfg.policy, L.n_envs, seed=L.seed) if cfg.policy.mode == "plan" else None
+        self.opt_habit = (torch.optim.Adam(self.brain.habit.parameters(), lr=cfg.policy.habit_lr)
+                          if self.brain.habit is not None else None)
+        self.habit_buf = []
         self.rng = np.random.default_rng(L.seed + 1)
         self.eval_hook = eval_hook
 
@@ -313,6 +322,8 @@ class Ultron:
         return torch.stack(R), comps
 
     def live(self, steps: int | None = None):
+        if self.planner is not None:
+            return self.live_plan(steps)
         L, P = self.cfg.life, self.cfg.policy
         steps = steps or L.total_steps
         self.log_f = open(self.dir / "metrics.jsonl", "a")
@@ -392,11 +403,106 @@ class Ultron:
                     return "memory_guard"
             if self.steps % self.cfg.memory.sleep_every == 0:
                 self.sleep()
-                if self.eval_hook:
+                if self.eval_hook and not L.eval_every:
                     self.eval_hook(self)
+                t0 = time.time()
+            if L.eval_every and self.steps % L.eval_every == 0 and self.eval_hook:
+                self.eval_hook(self)
                 t0 = time.time()
         self.save()
         return "done"
+
+    def live_plan(self, steps: int | None = None):
+        """Life without reinforcement learning: sense -> plan with the cortex on innate drives -> act -> learn
+        to predict (self-supervised). No rewards, no value function, no policy gradient."""
+        L = self.cfg.life
+        steps = steps or L.total_steps
+        self.log_f = open(self.dir / "metrics.jsonl", "a")
+        B = L.n_envs
+        acc = {k: 0.0 for k in ("ate", "died", "bumped", "planned")}
+        n_step, wm_stats, t0 = 0, {}, time.time()
+        cpu0 = time.process_time()
+        end = self.steps + steps
+        envs = np.arange(B)
+        while self.steps < end:
+            p, feats, sal, z, h_prev = self._sense()
+            reset_now = (self.info["died"] | self.info["new_map"]) if self.info else np.ones(B, bool)
+            if self.info is not None and self.info["new_map"].any():
+                self.planner.places.new_home(self.info["new_map"])
+            self.planner.places.visit(self.obs["view"].reshape(B, -1), envs)
+            bias = self.innate.reflex_bias(self.obs["view"], self.obs["energy"])
+            a, deliberated = self._choose(p, bias)
+            acc["planned"] += float(deliberated.mean())
+            gm = p.modalities
+            self.memory.add(self.obs["view"], gm["grid"].salience.numpy().astype(np.uint8),
+                            gm["body"].features[:, 0].numpy(), gm["body"].salience.numpy().astype(np.uint8),
+                            a, reset_now, h_prev.numpy(), utter=self.obs.get("utter"))
+            self.last_action = a
+            self.obs, self.info = self.world.step(a)
+            self.steps += 1
+            self.innate.age += 1
+            for k in ("ate", "died", "bumped"):
+                acc[k] += float(self.info[k].mean())
+            n_step += 1
+            if self.steps % self.cfg.policy.rollout == 0:
+                for _ in range(L.wm_updates_per_rollout):
+                    wm_stats = self.learn_world() or wm_stats
+                if self.brain.habit is not None:
+                    wm_stats.update(self._train_habit())
+            if self.steps % L.log_every == 0:
+                dt = time.time() - t0
+                rec = {"event": "log", "steps": self.steps, "sps": round(L.log_every * B / dt),
+                       "cpu_s": round(time.process_time() - cpu0, 1),
+                       **{k: round(acc[k] / n_step * 1000, 2) for k in ("ate", "died", "bumped")},
+                       "planned": round(acc["planned"] / n_step, 3),
+                       **{k: round(v, 4) for k, v in wm_stats.items()},
+                       "rss_mb": round(self.guard.rss_mb()), "free_mb": round(self.guard.free_mb())}
+                self.log(rec)
+                acc = {k: 0.0 for k in acc}; n_step = 0; t0 = time.time()
+                if not self.guard.ok():
+                    self.log({"event": "memory_guard_stop", "free_mb": self.guard.free_mb()})
+                    self.save()
+                    return "memory_guard"
+            if self.steps % self.cfg.memory.sleep_every == 0:
+                self.sleep()
+                if self.eval_hook and not L.eval_every:
+                    self.eval_hook(self)
+                t0 = time.time()
+            if L.eval_every and self.steps % L.eval_every == 0 and self.eval_hook:
+                self.eval_hook(self)
+                t0 = time.time()
+        self.save()
+        return "done"
+
+    def _choose(self, p, bias):
+        """System 1 / System 2: the habit acts when confident; the planner deliberates otherwise and teaches it."""
+        P, B = self.cfg.policy, self.cfg.life.n_envs
+        hb = self.brain.habit
+        if hb is None:
+            a, _ = self.planner.act(self.brain.cortex, self.h, self.obs["energy"], bias)
+            return a, np.ones(B, bool)
+        raw = torch.cat([t.features.flatten(1) for k, t in p.modalities.items() if k != "text"], -1)
+        with torch.no_grad():
+            probs = hb(raw).softmax(-1)
+        conf, a_h = probs.max(-1)
+        deliberate = (conf.numpy() < P.habit_conf) | (self.rng.random(B) < P.plan_prob)
+        a = a_h.numpy().copy()
+        if deliberate.any():
+            idx = np.nonzero(deliberate)[0]
+            a_p, _ = self.planner.act(self.brain.cortex, self.h[idx], self.obs["energy"][idx], bias[idx],
+                                      env_idx=idx)
+            a[idx] = a_p
+            self.habit_buf.append((raw[idx], torch.from_numpy(a_p)))
+        return a, deliberate
+
+    def _train_habit(self):
+        if not self.habit_buf:
+            return {}
+        X = torch.cat([x for x, _ in self.habit_buf]); Y = torch.cat([y for _, y in self.habit_buf])
+        self.habit_buf = []
+        loss = F.cross_entropy(self.brain.habit(X), Y)
+        self.opt_habit.zero_grad(); loss.backward(); self.opt_habit.step()
+        return {"habit_loss": round(loss.item(), 4)}
 
     def _update_policy(self, roll, R, x_last):
         P = self.cfg.policy
@@ -473,6 +579,7 @@ class UltronAgent:
     def reset(self, n):
         self.n = n
         self.ips = IPS(self.u.cfg.world, n)
+        self.planner = Planner(self.u.cfg.policy, n, seed=123) if self.u.planner is not None else None
         self.h = torch.zeros(n, self.u.cfg.cortex.hidden)
         self.last = np.zeros(n, np.int64)
         self.prev_obs = None
@@ -484,6 +591,13 @@ class UltronAgent:
         cx = self.u.brain.cortex
         z = cx.encode(feats, sal)
         self.h = cx.step(z, self.h)
+        if self.planner is not None:
+            if info is not None and info["new_map"].any():
+                self.planner.places.new_home(info["new_map"])
+            self.planner.places.visit(obs["view"].reshape(self.n, -1), np.arange(self.n))
+            rb = self.u.innate.reflex_bias(obs["view"], obs["energy"])
+            self.last, _ = self.planner.act(cx, self.h, obs["energy"], rb)
+            return self.last
         bias = torch.from_numpy(self.u.innate.reflex_bias(obs["view"], obs["energy"]))
         logits, _ = self.u.brain.policy(self.u.brain.policy_input(self.h, z, p), bias)
         a = logits.argmax(-1) if self.greedy else torch.distributions.Categorical(logits=logits).sample()

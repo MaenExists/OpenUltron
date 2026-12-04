@@ -1,0 +1,117 @@
+"""Planner: choosing actions without reinforcement learning.
+
+Ultron imagines short futures with its own cortex and scores them with its hand-coded innate drives.
+No rewards are learned, and there is no value function or policy gradient. The only thing that learns is the
+cortex, by predicting its senses (self-supervised). This is model-predictive control or active inference
+rather than RL.
+
+For each sibling: candidate action sequences = every first action × K random continuations, horizon H.
+Each step of a rollout:  pred = cortex.predict(h, a);  percept' = imagined(pred);  h = gru(encode(percept'), h)
+and the score adds, discounted:
+    food     hunger × P(ate)
+    pain    -P(bump)
+    novelty  place novelty of the predicted view (episodic counts, vectorized hashing)
+    info     expected information gain: entropy of predicted static cells (the ball is masked, so no noisy TV)
+The chosen action is the first action of the best-scoring sequence (softmax with a low temperature).
+"""
+from __future__ import annotations
+
+import numpy as np
+import torch
+
+from ultron.world.gridworld import BALL, N_ACTIONS
+
+def cell_softmax(grid: torch.Tensor) -> torch.Tensor:
+    """softmax over the 4 cell types of (M, N, 4) logits. ~3x faster on CPU than softmax(-1) on a size-4 last dim."""
+    return grid.transpose(1, 2).contiguous().softmax(1).transpose(1, 2)
+
+
+_P1, _P2 = np.uint64(0x9E3779B97F4A7C15), np.uint64(0xBF58476D1CE4E5B9)
+
+
+class PlaceMemory:
+    """Vectorized episodic place-novelty counts (ball masked). One table shared by all siblings, keyed by
+    (sibling, home-epoch, view); epochs advance when a sibling moves to a new home."""
+
+    def __init__(self, n_envs: int, bits: int = 22):
+        self.size = 1 << bits
+        self.counts = np.zeros(self.size, np.float32)
+        self.epoch = np.zeros(n_envs, np.uint64)
+        self._w = (np.uint64(4) ** np.arange(25, dtype=np.uint64))
+
+    def keys(self, views: np.ndarray, env_idx: np.ndarray) -> np.ndarray:
+        """views (M, 25) ints 0..3, env_idx (M,) -> table indices."""
+        place = np.where(views == BALL, 0, views).astype(np.uint64)
+        k = (place * self._w).sum(-1)
+        k = (k ^ (env_idx.astype(np.uint64) * _P1) ^ (self.epoch[env_idx] * _P2)) * _P1
+        return (k >> np.uint64(64 - int(np.log2(self.size)))).astype(np.int64)
+
+    def visit(self, views, env_idx):
+        np.add.at(self.counts, self.keys(views, env_idx), 1.0)
+
+    def novelty(self, views, env_idx):
+        return 1.0 / np.sqrt(1.0 + self.counts[self.keys(views, env_idx)])
+
+    def new_home(self, mask):
+        self.epoch[mask] += np.uint64(1)
+
+
+class Habit(torch.nn.Module):
+    """System 1: a tiny network mapping the raw percept to an action, trained by *supervised imitation* of the
+    planner (System 2). Not RL: the target is simply "what did deliberation choose here"."""
+
+    def __init__(self, in_dim: int, hidden: int = 128):
+        super().__init__()
+        self.net = torch.nn.Sequential(torch.nn.Linear(in_dim, hidden), torch.nn.GELU(), torch.nn.Linear(hidden, N_ACTIONS))
+
+    def forward(self, x):
+        return self.net(x)
+
+
+class Planner:
+    def __init__(self, cfg, n_envs: int, seed: int = 0):
+        self.cfg = cfg
+        self.B = n_envs
+        self.places = PlaceMemory(n_envs)
+        self.rng = np.random.default_rng(seed)
+
+    def reset(self, n_envs):
+        self.B = n_envs
+        self.places = PlaceMemory(n_envs)
+
+    @torch.no_grad()
+    def act(self, cortex, h: torch.Tensor, energy: np.ndarray, reflex_bias: np.ndarray | None = None,
+            env_idx: np.ndarray | None = None):
+        c = self.cfg
+        B, A, K, H = h.shape[0], N_ACTIONS, c.plan_k, c.plan_horizon
+        N = A * K
+        first = np.repeat(np.arange(A), K)                                        # (N,)
+        seqs = np.concatenate([np.broadcast_to(first, (B, N))[..., None],
+                               self.rng.integers(A, size=(B, N, H - 1))], -1)     # (B, N, H)
+        seqs = torch.from_numpy(seqs.reshape(B * N, H))
+        env_idx = np.repeat(np.arange(B) if env_idx is None else np.asarray(env_idx), N)
+        hh = h.repeat_interleave(N, 0)
+        hunger = torch.from_numpy(np.clip((0.9 - energy) / 0.9, 0, 1)).float().repeat_interleave(N)
+        score = torch.zeros(B * N)
+        disc = 1.0
+        for k in range(H):
+            a = seqs[:, k]
+            pred = cortex.predict(hh, a)
+            grid, body = pred[0], pred[1]
+            p = cell_softmax(grid)                                               # (M, 25, 4)
+            p_ate, p_bump = body[:, 2].sigmoid(), body[:, 1].sigmoid()
+            static = p[..., :BALL]
+            static = static / static.sum(-1, keepdim=True).clamp(min=1e-6)
+            ent = -(static * static.clamp(min=1e-6).log()).sum(-1)                 # (M, 25)
+            info = (ent * (1 - p[..., BALL])).sum(-1) / grid.shape[1]
+            nov = torch.from_numpy(self.places.novelty(p.argmax(-1).numpy(), env_idx))
+            score += disc * (c.w_food * hunger * p_ate - c.w_pain * p_bump + c.w_novelty * nov + c.w_info * info)
+            disc *= c.plan_gamma
+            if k < H - 1:
+                f, s = cortex.imagine_percept(pred, a)
+                hh = cortex.step(cortex.encode(f, s), hh)
+        score = score.view(B, A, K).max(-1).values                                # best continuation per first action
+        if reflex_bias is not None:
+            score = score + torch.from_numpy(reflex_bias) * c.reflex_scale
+        probs = torch.softmax(score / c.plan_temp, -1)
+        return torch.multinomial(probs, 1).squeeze(-1).numpy(), score

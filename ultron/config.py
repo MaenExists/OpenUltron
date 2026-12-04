@@ -35,6 +35,7 @@ class CortexCfg:
     batch: int = 32
     lr: float = 1e-3
     snapshot_every: int = 25     # updates between "old self" snapshots (learning progress)
+    kind: str = "transformer"    # transformer | fast (FastCortex: flat percept MLP encoder)
     spatial: int = 0             # >0: keep this many dims per view cell in the latent (spatial latent)
     salience_weight: float = 0.0 # extra prediction-loss weight on cells that change (innate attention to motion)
     imagine: bool = False        # Phase 5: latent prior + reward head + dreaming
@@ -74,6 +75,20 @@ class PolicyCfg:
     fast_path: bool = True       # policy also sees the raw percept (subcortical shortcut), not only the cortex
     cortex_input: bool = True    # policy sees the cortex state [h, z] (ablation switch)
     two_stream: bool = True      # separate sensory and cortical actor streams, cortex gated in
+    mode: str = "a2c"            # a2c (reinforcement learning) | plan (no RL: model-predictive planning on innate drives)
+    plan_k: int = 6              # random continuations per first action
+    plan_horizon: int = 4
+    plan_gamma: float = 0.9
+    plan_temp: float = 0.1
+    w_food: float = 3.0
+    w_pain: float = 1.0
+    w_novelty: float = 1.0
+    w_info: float = 0.5
+    reflex_scale: float = 0.25
+    habit: bool = False          # System 1 habit net distilled from the planner (supervised)
+    plan_prob: float = 0.2       # with a habit: always deliberate on this fraction of steps...
+    habit_conf: float = 0.8      # ...and whenever the habit's top action probability is below this
+    habit_lr: float = 1e-3
     gate_init: float = 0.1
 
 
@@ -95,6 +110,9 @@ class LifeCfg:
     seed: int = 0
     min_free_mb: int = 300           # memory guard
     curiosity: bool = True           # ablation switch
+    eval_envs: int = 32
+    eval_survival_steps: int = 2000
+    eval_every: int = 0              # >0: evaluate every N steps (otherwise after each sleep)
 
 
 @dataclass

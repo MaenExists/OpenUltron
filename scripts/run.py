@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -16,10 +17,18 @@ from ultron.eval.milestones import evaluate  # noqa: E402
 from ultron.life import Ultron, UltronAgent  # noqa: E402
 
 
+EVAL_CPU = [0.0]
+
+
 def eval_hook(u: Ultron):
-    r = evaluate(UltronAgent(u), u.cfg.world)
+    t = time.process_time()
+    L = u.cfg.life
+    r = evaluate(UltronAgent(u), u.cfg.world, n_envs=L.eval_envs, survival_steps=L.eval_survival_steps)
     r.pop("coverage_curve", None)
-    u.log({"event": "eval", "steps": u.steps, **{k: round(v, 4) for k, v in r.items()}})
+    EVAL_CPU[0] += time.process_time() - t
+    train_cpu = time.process_time() - EVAL_CPU[0]
+    u.log({"event": "eval", "steps": u.steps, "train_cpu_s": round(train_cpu, 1),
+           **{k: round(v, 4) for k, v in r.items()}})
 
 
 def main():

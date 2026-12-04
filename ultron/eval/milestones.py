@@ -69,8 +69,8 @@ def survival(agent, world_cfg, n_envs=32, steps=2000, seed=777) -> dict:
             "bumps_per_1k": bumps * k, "mean_energy": float(np.mean(energy))}
 
 
-def evaluate(agent, world_cfg) -> dict:
+def evaluate(agent, world_cfg, n_envs: int = 32, survival_steps: int = 2000) -> dict:
     out = {}
-    out.update(exploration(agent, world_cfg))
-    out.update(survival(agent, world_cfg))
+    out.update(exploration(agent, world_cfg, n_envs=n_envs))
+    out.update(survival(agent, world_cfg, n_envs=n_envs, steps=survival_steps))
     return out
