@@ -23,7 +23,7 @@ from ultron.innate.core import InnateCore
 from ultron.ips.percept import IPS
 from ultron.memory.replay import EpisodicMemory
 from ultron.policy.actor_critic import ActorCritic, TwoStreamActorCritic, a2c_loss, gae
-from ultron.world.gridworld import BALL, GridWorld, N_ACTIONS
+from ultron.world.gridworld import ACTIONS, BALL, GridWorld, N_ACTIONS
 
 
 def _percept_tensors(p):
@@ -108,7 +108,11 @@ class Ultron:
         torch.set_num_threads(L.threads)
         self.dir = Path(run_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.world = GridWorld(cfg.world, L.n_envs, seed=L.seed)
+        if cfg.world.kind == "real":
+            from ultron.world.realworld import RealWorld
+            self.world = RealWorld(cfg.world, L.n_envs, seed=L.seed)
+        else:
+            self.world = GridWorld(cfg.world, L.n_envs, seed=L.seed)
         self.ips = IPS(cfg.world, L.n_envs)
         self.brain = Brain(self.ips.specs, cfg)
         self.old_cortex = copy.deepcopy(self.brain.cortex).requires_grad_(False)
@@ -247,6 +251,21 @@ class Ultron:
             loc_hit = (pb.argmax(-1) == (tv == BALL).float().argmax(-1)) & both
             if self.text:
                 extra["word_acc"] = _word_accuracy(words)
+            # copy baseline: "the next view equals this view, shifted by my own movement"
+            act = batch["action"][:, :-1]
+            bumped_next = body[:, 1:, -2] > 0.5
+            shift = torch.from_numpy(ACTIONS)[act] * (~bumped_next).unsqueeze(-1).long()  # (b, T, 2)
+            v = int(round(self.N ** 0.5))
+            pv5 = prev.view(b, T1 - 1, v, v)
+            copy = pv5.clone()
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    sel = (shift[..., 0] == dy) & (shift[..., 1] == dx)
+                    if sel.any() and (dy or dx):
+                        rolled = torch.roll(pv5, shifts=(-dy, -dx), dims=(2, 3))
+                        copy[sel] = rolled[sel]
+            copy = copy.view(b, T1 - 1, -1)
+            extra["copy_acc"] = ((copy == tv) & m).sum().item() / max(m.sum().item(), 1)
             return {"wm_loss": loss.item(), **extra,
                     "cell_acc": ((pv == tv) & m).sum().item() / max(m.sum().item(), 1),
                     "ball_loc": loc_hit.sum().item() / max(both.sum().item(), 1),

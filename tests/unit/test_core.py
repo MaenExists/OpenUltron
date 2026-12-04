@@ -39,7 +39,7 @@ def test_memory_sequences_are_contiguous():
 
 
 def test_checkpoint_resume_identical(tmp_path):
-    over = {"life": {"n_envs": 4, "log_every": 50}, "memory": {"capacity_per_env": 500, "sleep_every": 10**9}}
+    over = {"life": {"n_envs": 4, "log_every": 50, "min_free_mb": 0}, "memory": {"capacity_per_env": 500, "sleep_every": 10**9}}
     cfg = C.load(None, over)
     u = Ultron(cfg, tmp_path / "a")
     u.live(100)

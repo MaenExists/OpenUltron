@@ -20,6 +20,8 @@ class WorldCfg:
     relocate_every: int = 3000   # new map ("move house") every N steps; 0 = never
     caregiver: bool = False      # Phase 7: a caregiver sometimes names a visible object
     speak_prob: float = 0.25
+    kind: str = "grid"           # grid | real (live sensors)
+    real_source: str = "camera"  # camera | mic
     speak_mode: str = "visible"  # visible: name what's in view; mixed: half the time name what's near but unseen
     near_radius: int = 4         # "near" = within this Chebyshev distance but outside the view
 
