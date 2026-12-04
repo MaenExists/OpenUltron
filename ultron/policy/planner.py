@@ -19,7 +19,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from ultron.world.gridworld import BALL, N_ACTIONS
+from ultron.world.gridworld import BALL, FOOD, N_ACTIONS
 
 def cell_softmax(grid: torch.Tensor) -> torch.Tensor:
     """softmax over the 4 cell types of (M, N, 4) logits. ~3x faster on CPU than softmax(-1) on a size-4 last dim."""
@@ -79,6 +79,8 @@ class Planner:
         self.places = PlaceMemory(n_envs)
         self.rng = np.random.default_rng(seed)
 
+    _near = None
+
     def reset(self, n_envs):
         self.B = n_envs
         self.places = PlaceMemory(n_envs)
@@ -111,6 +113,11 @@ class Planner:
                 info = (ent * (1 - p[..., BALL])).sum(-1) / grid.shape[1]
             else:
                 info = -(p * p.clamp(min=1e-6).log()).sum((-1, -2)) / grid.shape[1]
+            if c.w_food_sight:
+                if getattr(self, "_near", None) is None or self._near.numel() != grid.shape[1]:
+                    v = int(round(grid.shape[1] ** 0.5)); ar = torch.arange(v) - v // 2
+                    self._near = 1.0 / (1.0 + ar.abs()[:, None] + ar.abs()[None, :]).flatten().float()
+                score += disc * c.w_food_sight * hunger * (p[..., FOOD] * self._near).sum(-1)
             nov = torch.from_numpy(self.places.novelty(p.argmax(-1).numpy(), env_idx, c.mask_ball))
             score += disc * (c.w_food * hunger * p_ate - c.w_pain * p_bump + c.w_novelty * nov + c.w_info * info)
             disc *= c.plan_gamma
