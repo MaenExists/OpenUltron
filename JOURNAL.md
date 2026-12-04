@@ -561,3 +561,28 @@ nearly free (batched) and so is a 4× finer scene, so the most real experience p
 | 30,000 | **0.797** | 0.569 | **0.851** |
 Against `e11_hear` (8 gazes, 24×32: 0.80 vs 0.57–0.59): the same 21–23-point margin over "nothing changes" on a scene
 with 2× the frequency bands and 2× the time slices, while taking in 2× the real experience per second.
+
+**8× brain run to completion** (`ceiling_8x_48_full`: 48×48 world, food memory, 2-step planning, run to its
+20,000-step limit at low priority):
+| steps | CPU-s | coverage | faints/1k |
+|---|---|---|---|
+| 4,000 | 1,100 | 90.2% | 0.50 |
+| 8,000 | 2,201 | 92.5% | 0.50 |
+| 12,000 | 3,185 | 92.4% | 0.50 |
+| 16,000 | 4,349 | 91.7% | 0.62 |
+| 20,000 | 5,330 | 93.6% | 0.50 |
+It never reached competence: flat at ~0.5 faints from 4k to 20k steps after 25× the CPU the 4× brain needed
+(213 s, 2,000 steps). The largest brain that fits in this laptop's RAM is past the point of diminishing returns:
+in the 48×48 world it learns no better per step and far slower per CPU-second.
+
+## Final state of phase 2 (all measured on this laptop)
+- **No RL.** Only the cortex learns, by predicting its senses; actions come from imagining their outcomes and weighing
+  them with hand-coded drives.
+- **Compute.** Competence in 28 CPU-s against 1,067 for the best RL version (38× less).
+- **Hardware limits.** CPU saturates at 2 lives at once (142 env-steps/s total). The largest brain that fits in RAM
+  with a full lifetime of memory is 8× (11M params, 1.21 GB). 16× does not fit.
+- **Useful range.** 2× brain (cheapest; the only size near real time) to 4× (fewest steps in the biggest world);
+  8× does not pay back.
+- **World.** Up to 48×48 (16× the area): competent in 2,000 steps with the 4× brain, 4,000 with the 2×.
+- **Real world.** Hearing at the machine's real-time limit (2× brain, 16 gazes, 48×64 scene, ~199 env-steps/s):
+  0.80 prediction accuracy against 0.57 for "nothing changes". Vision untested: the camera returns black frames.
