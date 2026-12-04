@@ -227,3 +227,47 @@ and the best at survival. **e8** (Cortex L, 1.58M params, words, 2× practice) s
 **e8 at 30k** (1.58M params, words): coverage **82%** (best yet), faints 0.078, meals 92.4.
 Comprehension: "ball" raises expected ball cells 0.500 → **0.783 (+57%)**, vs +11% for e7 at the same age;
 "food" +3% only. A bigger brain understands words far more strongly.
+
+## 2026-12-04 07:30 — e8 final: the largest brain (end of phase-1 scaling)
+
+| e8 @ 60k (1.58M params, words) | |
+|---|---|
+| Fresh maps | coverage 81%, faints 0.047/1k, meals 102/1k, bumps 7.5/1k |
+| Reflexes off | 81% / **0.00** / 102 |
+| Cortex | cell acc **0.949**, changed acc 0.922, **ball localization 0.59** (e4 ~0.20, e5 0.30, chance 0.04) |
+| Comprehension | "ball": expected ball cells 0.591 → **0.891 (+51%)**; "food": no effect |
+
+Scaling verdict: every step up in brain size gave a smarter world model (ball 0.20 → 0.30 → 0.59) and equal or better
+behaviour. The hardware limit is compute: e8 trained at ~220 env-steps/s and needed ~2.5 h.
+
+# Phase 2 — optimization: less compute, no reinforcement learning, bigger and real worlds
+
+New direction (user): make the best network use far less compute, drop RL, scale the world toward the real world.
+
+**Design**
+- `FastCortex`: the token transformer is replaced by a flat-percept MLP encoder (each cell keeps its own weights).
+- **No RL**: `Planner` does model-predictive control on the innate drives (food when hungry, pain, place novelty,
+  information gain) by rolling the cortex forward on its own predictions. Only self-supervised prediction learns.
+- **System 1 / System 2**: a tiny `Habit` net imitates the planner (supervised) and acts when confident; the planner
+  deliberates on uncertain steps plus 20% at random.
+- **Compute-to-competence** metric: training CPU-seconds (evaluation excluded) until fresh-map coverage ≥ 75%,
+  faints ≤ 0.3/1k and meals ≥ 80/1k.
+
+**Debugging the no-RL cortex** (`P(ate)` from the world model, standing next to food):
+| Fix | P(ate \| step onto food) | P(ate \| other action) |
+|---|---|---|
+| FastCortex as first built | 0.05 | 0.05 |
+| + 4× more world-model updates, 10× weight on bodily events | 0.28 | 0.24 |
+| + skip connection (prediction sees the current percept) | 0.30 | 0.25 |
+| + separate interoceptive event head | 0.25 | 0.21 |
+| + **action-conditional output layers** | **0.96** | **0.05** |
+The ground truth is deterministic (P=1.0 vs 0.0) and the head alone could learn it. The cortex had learned
+"food adjacent → maybe I eat" without using the action. With one output layer per action, Ultron's world model
+knows that its own actions cause outcomes.
+
+**RL baseline compute-to-competence** (e4 config, 32 siblings): first meets the bar at 15k steps:
+77% / 0.31 faints / 84 meals at **1,067 training CPU-s** (it then fluctuates: 66% / 2.1 at 17.5k).
+
+**Real world**: the webcam returns all-black frames (lens covered or dark room), so no camera run. The microphone
+works, giving `RealWorld` with `real_source=mic`: a live log-spectrogram scene (24 bands × 32 time slices, 4 levels)
+with a 5×5 attention window as gaze. It runs in real time (~11 steps/s); raw audio and frames never leave RAM.
