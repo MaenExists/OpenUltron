@@ -499,3 +499,31 @@ The episodic memory dominates growth: it stores the mind state of every remember
 - learning efficiency: 2× is cheapest to competence; 4× and 8× learn no faster per step in these worlds.
 Bigger brains would need either a richer world (to learn more per step) or a smaller episodic memory of mind
 states (e.g. storing them in float16, or only every k-th step and recomputing the rest).
+
+## Correction: the memory ceiling was a checkpoint artifact; learners pushed to the real limit
+
+The 1.76 GB / 2.60 GB peaks above came mostly from **checkpointing**: every `live()` ends with a save, and
+`torch.save` pickled the episodic memory as full-capacity numpy arrays (all 20,000 slots per sibling, filled or
+not, plus a pickled copy in RAM). A probe showed the 4× brain *living* in 473 MB. Fix: save only the filled part, as
+tensors that `torch.save` streams to disk; full capacity is rebuilt on load and old checkpoints still load.
+
+**Memory ceiling, remeasured** with episodic memory completely full (the worst case of a long life) + checkpoints:
+| brain | params | peak RAM before | **peak RAM now** | env-steps/s now | fits in physical RAM |
+|---|---|---|---|---|---|
+| 1× | 0.53M | 0.79 GB | **0.51 GB** | 269 | yes |
+| 2× | 1.25M | 1.11 GB | **0.60 GB** | 181 | yes |
+| 4× | 3.47M | 1.76 GB | **0.79 GB** | 86 | yes |
+| **8×** | **11.1M** | 2.60 GB (swap) | **1.21 GB** | 26 | **yes: the ceiling** |
+| 16× | 37.7M | — | needs ~2.8 GB | — | no (2.05 GB available) |
+The fix also made every size 45–100% faster. The 2× brain now runs at ~1.9× real time (181 vs ~96 needed).
+
+**Learners at the limit**: two lives at once (the measured compute saturation of this CPU), 48×48 world with food
+memory, 2-step planning, 8 evaluation maps:
+| brain | steps to competence | CPU-s | coverage | faints/1k |
+|---|---|---|---|---|
+| 2× (earlier run) | 4,000 | 188.5 | 91.6% | 0.19 |
+| **4×** | **2,000** | 213.1 | 92.0% | 0.25 |
+| 8× (largest that fits) | not yet at 2,000 (0.38 faints, 537 CPU-s) | | 91.0% | |
+In the 48×48 world a bigger brain *does* learn faster per step (4× needs half the steps of 2×), unlike the 12×12
+world where steps stopped falling after 2×: a richer world makes more brain worthwhile. Past 4×, more brain mostly
+costs more compute: the 8× brain spent 2.5× the CPU of 4× to reach about the same point.
