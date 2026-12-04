@@ -71,6 +71,8 @@ def survival(agent, world_cfg, n_envs=32, steps=2000, seed=777) -> dict:
 
 def evaluate(agent, world_cfg, n_envs: int = 32, survival_steps: int = 2000) -> dict:
     out = {}
-    out.update(exploration(agent, world_cfg, n_envs=n_envs))
+    # exploration time scales with map area (200 steps on the standard 12x12 world)
+    steps = int(round(200 * (world_cfg.size / 12) ** 2))
+    out.update(exploration(agent, world_cfg, n_envs=n_envs, steps=steps))
     out.update(survival(agent, world_cfg, n_envs=n_envs, steps=survival_steps))
     return out

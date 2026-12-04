@@ -6,6 +6,7 @@ Bar: exploration coverage >= 0.75 and faints <= 0.3 per 1k steps (evaluation CPU
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import time
@@ -35,7 +36,7 @@ def merge(a, b):
 
 def main():
     name, over = sys.argv[1], C.parse_dotted(sys.argv[2:])
-    every, max_steps = 500, 15000
+    every, max_steps = int(os.environ.get("C2C_EVERY", 500)), int(os.environ.get("C2C_MAX", 15000))
     cfg = C.load(None, merge(json.loads(json.dumps(BASE)), over))
     torch.set_num_threads(1)
     with tempfile.TemporaryDirectory() as d:
