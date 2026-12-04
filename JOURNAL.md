@@ -366,3 +366,29 @@ Exploration time in the test now scales with map area (200 × (size/12)² steps)
 - A **bigger world needs a little foresight**: with one imagined step, when no food is in view nothing pulls
   Ultron toward food, and every neighbour looks familiar in a well-explored area. Two steps fix it; a bigger brain
   alone does not.
+
+## Round 4: brain size limit; big world mastered; real world with the efficient design
+
+| run | world | brain | planning | steps | CPU-s |
+|---|---|---|---|---|---|
+| k1h1 | 12×12 | 1× | 1 × 1 | 2,000 | 33.9 |
+| **brain2x_k1h1** | 12×12 | 2× | 1 × 1 | **1,000** | **28.0** |
+| brain4x_k1h1 | 12×12 | 4× (d 256, hidden 512) | 1 × 1 | 1,000 | 66.1 |
+| big_h2 | 24×24 | 1× | 3 × 2 | 4,000 | 101.4 |
+| **big_h2_brain2x** | 24×24 | 2× | 3 × 2 | **3,000** | 111.1 |
+
+Brain size pays off up to 2× (half the steps); at 4× it takes the same 1,000 steps for twice the compute, so the
+**2× cortex is the sweet spot** for this world. The 4× world is mastered at 3,000 steps with a 2× brain and
+2-step planning.
+
+(Note: the sweep first crashed saving checkpoints into RAM-backed `/tmp`, 1.9 GB; temporary folders now live
+under `runs/sweep/tmp` on disk.)
+
+**Hearing with the efficient design** (`e11_hear`: 2× brain, 1-step planning, path integration of the gaze):
+| at 20k steps | e10 (old) | e11 (new) |
+|---|---|---|
+| training CPU-s | 1,019 | **662** |
+| cell accuracy | 0.73 | **0.80** |
+| copy baseline | 0.56 | 0.57 |
+| accuracy where the sound changed | 0.82 | **0.87** |
+Accuracy held at 0.80–0.81 from 5k to 30k steps, against a copy baseline of 0.56–0.59.
