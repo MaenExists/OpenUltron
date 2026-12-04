@@ -465,3 +465,37 @@ remembered position against the world's grid.
 
 A world 16× the original area, mastered in 4,000 steps on the largest brain this laptop can run in real time,
 without reinforcement learning.
+
+## Hardware limits, measured to saturation (`scripts/bench_limits.py`)
+
+Machine: Intel i3-5005U (2 cores / 4 threads, 2.0 GHz), 3.8 GB RAM (~2.1–2.4 GB available), zram + swap file.
+
+**Compute saturation**: parallel lives, 2× brain, 1 thread each, 40 s:
+| lives | total env-steps/s | per life |
+|---|---|---|
+| 1 | 108.5 | 108.5 |
+| **2** | **141.6** | 70.0 / 71.6 |
+| 3 | 124.2 | ~41 |
+| 4 | 73.2 | 18.3 (RAM exhausted: ~4.4 GB needed, swapping) |
+The CPU saturates at two lives (one per physical core, +30% total); a third life *lowers* throughput, and a
+fourth also runs out of RAM. A six-life row was stopped at 85 MB free / 2 GB swapped to protect the machine.
+
+**Memory ceiling**: brain doubling, 4 threads, 20 s each; peak = max RSS:
+| brain | params | stored mind states | peak RAM | available | env-steps/s | |
+|---|---|---|---|---|---|---|
+| 1× | 0.53M | 117 MB | 0.79 GB | 2.07 GB | 186 | fits |
+| 2× | 1.25M | 234 MB | 1.11 GB | 2.06 GB | 108 | fits, real time |
+| 4× | 3.47M | 469 MB | 1.76 GB | 2.09 GB | 42 | fits |
+| 8× | 11.1M | 938 MB | **2.60 GB** | 2.28 GB | 15 | **exceeds physical RAM** |
+| 16× | 37.7M | 1,875 MB | needs ~3.1 GB | 2.43 GB | — | does not fit |
+(The script's own estimate undercounts by ~200–850 MB; the verdicts above are from measured peak vs available.)
+The episodic memory dominates growth: it stores the mind state of every remembered moment
+(20,000 × 8 siblings × state size), so RAM scales with brain width even more than parameters do.
+
+**The machine's limits for Ultron, all measured:**
+- compute: 2 lives at once (~142 env-steps/s total); more is slower;
+- real time: brains up to 2× keep up with live sound (≥ 96 env-steps/s);
+- memory: the largest brain that fits in physical RAM is 4× (1.76 GB); 8× spills into swap, 16× cannot fit;
+- learning efficiency: 2× is cheapest to competence; 4× and 8× learn no faster per step in these worlds.
+Bigger brains would need either a richer world (to learn more per step) or a smaller episodic memory of mind
+states (e.g. storing them in float16, or only every k-th step and recomputing the rest).
