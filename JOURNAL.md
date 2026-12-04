@@ -300,3 +300,24 @@ hungry (~50–60). RL's figure is unchanged under the new bar (it first passed a
 | **No RL: planner + path integration, FastCortex, 8 siblings** | **5,000** | **189** | **99.4%** | **0.00** | 60 |
 
 At 2,500 steps (95 CPU-s) it already explored 99.4% of a never-seen map, with 0.50 faints.
+
+**Holding competence**: `c2c_plan5` stayed competent through 15k steps (99.0–99.7% coverage, faints 0–0.13, bumps
+falling 26 → 8 as the cortex learned walls after the innate reflex faded).
+
+**Habit (System 1) does not take over yet.** Even with the felt familiarity of the 5 reachable spots as extra input
+and soft (whole-preference) targets, the habit agrees with the planner's best action only ~40% of the time, while
+the planner is confident (0.75–0.93 on its top choice). The planner's choice depends on familiarity several steps
+away, which a reactive net does not see. Parked: compute is cut by sweeping the planner and learning schedule instead.
+
+## Real world: hearing (`e10_hear`, 20k gaze-steps ≈ 40 min of live audio)
+
+| steps | cell accuracy | copy baseline | accuracy where the sound changed |
+|---|---|---|---|
+| 1,000 | 0.80 | 0.69 | 0.84 |
+| 5,000 | 0.80 | 0.64 | 0.87 |
+| 10,000 | 0.76 | 0.61 | 0.85 |
+| 20,000 | **0.73** | 0.56 | **0.82** |
+
+Ultron predicts the next glimpse of the live spectrogram 17 points better than "nothing changes". Both numbers fall
+over time because the room got more varied (the copy baseline drops too); the gap holds at 11–17 points.
+Real-time cost: ~95 env-steps/s (8 gazes × ~12 frames/s), one CPU thread.
