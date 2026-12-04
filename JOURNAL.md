@@ -223,3 +223,7 @@ Comprehension at 60k (e7): "ball" raises expected ball cells 0.609 → **0.683 (
 
 **Scaling verdict so far:** the bigger cortex is the best world model (ball localization 30% vs 20%, chance 4%)
 and the best at survival. **e8** (Cortex L, 1.58M params, words, 2× practice) started 05:00 and runs alone (~2.5 h).
+
+**e8 at 30k** (1.58M params, words): coverage **82%** (best yet), faints 0.078, meals 92.4.
+Comprehension: "ball" raises expected ball cells 0.500 → **0.783 (+57%)**, vs +11% for e7 at the same age;
+"food" +3% only. A bigger brain understands words far more strongly.
