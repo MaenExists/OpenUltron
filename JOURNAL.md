@@ -444,3 +444,24 @@ Real time = keeping up with live audio (8 gazes × ~12 frames/s ≈ 96 env-steps
 - World size barely matters (Ultron only ever processes its 5×5 view) until the 48×48 simulation starts to cost.
 - **The 2× brain is both the most efficient learner (28 CPU-s to competence) and the largest that lives in real
   time on this laptop.** The two independent limits agree.
+
+## The world at the hardware edge: 48×48 (16× the area), mastered with innate food memory
+
+The 2× brain (the largest that runs in real time) with 2-step planning plateaued in the 48×48 world (64 food,
+16 balls): faints 0.31 → 0.69 → 0.56 → 0.75 → 0.50 → 1.00 over 2k–12k steps, while eating ~50/1k (enough on
+average). It fainted when it had wandered far from any food in view; two steps of foresight cannot find it.
+
+**Innate food memory** (`policy.w_food_memory`): with path integration Ultron remembers where it saw food, in its
+own self-centred coordinates; cells seen without food are forgotten. When hungry it is pulled toward the nearest
+remembered food (hunger × 1/(1+distance)). Hand-coded, like a simple hippocampal map. A unit test checks every
+remembered position against the world's grid.
+
+| run | world | steps to competence | CPU-s | coverage | faints/1k |
+|---|---|---|---|---|---|
+| brain2x_k1h1 | 12×12 | 1,000 | 28.0 | 98.7% | 0.12 |
+| brain2x_k1h1 + food memory | 12×12 | 1,000 | 28.7 | 98.4% | **0.00** |
+| huge_h2_brain2x | 48×48 | plateau (0.5–1.0 faints to 12k) | — | — | — |
+| **huge_h2_brain2x + food memory** | **48×48** | **4,000** | **188.5** | 91.6% | **0.19** |
+
+A world 16× the original area, mastered in 4,000 steps on the largest brain this laptop can run in real time,
+without reinforcement learning.
