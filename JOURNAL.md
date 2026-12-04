@@ -392,3 +392,32 @@ under `runs/sweep/tmp` on disk.)
 | copy baseline | 0.56 | 0.57 |
 | accuracy where the sound changed | 0.82 | **0.87** |
 Accuracy held at 0.80–0.81 from 5k to 30k steps, against a copy baseline of 0.56–0.59.
+
+**Brain-size curve** (12×12 world, 1-step planning, 8 siblings; evaluated every 500 steps):
+| cortex | d / hidden | steps to competence | CPU-s |
+|---|---|---|---|
+| 1× | 64 / 128 | 2,000 | 33.9 |
+| **2×** | 128 / 256 | **1,000** | **28.0** |
+| 4× | 256 / 512 | 1,000 | 66.1 |
+| 8× | 512 / 1024 | 1,000 | 170.8 |
+Steps to competence stop falling after 2×, while each step costs more (8×: ~6× the 2× brain's cost per step).
+On this laptop (2-core i3, no GPU) the limit is compute, not RAM. The best brain for this world is 2×; bigger brains
+need a richer world (the 24×24 world already needs foresight, and the real world is far richer still).
+
+## Phase 2 summary
+
+| | RL (phase 1 best) | No RL (phase 2 best) |
+|---|---|---|
+| Compute to competence | 1,067 CPU-s | **28 CPU-s (38× less)** |
+| Steps to competence | 15,000 | **1,000** |
+| Fresh-map coverage | 77% | **98.7%** |
+| Faints / 1k | 0.31 | 0.12 |
+| What learns | cortex + actor + critic (policy gradient) | **cortex only (prediction)** |
+| Bigger world (24×24) | not tried | mastered in 3,000 steps / 111 CPU-s |
+| Real world | — | live hearing: 0.80 prediction accuracy vs 0.57 copy baseline |
+
+What made the difference: action-conditional prediction (the cortex learned that *its own* actions cause outcomes),
+innate path integration (grid cells) for novelty, and choosing actions by imagining one step with the cortex and
+weighing the outcomes with the hand-coded drives.
+Next: richer worlds for bigger brains (camera when the lens is uncovered; sound + vision together), longer
+foresight with a learned value-free search, and a habit that can see place familiarity several steps away.
