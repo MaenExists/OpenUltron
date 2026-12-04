@@ -349,3 +349,20 @@ Lessons:
 - **Fewer siblings helps only down to ~4**: below that, experience arrives too slowly.
 - **A smaller brain is not cheaper**: the half-size cortex needed 4,500 steps against 2,500. A bigger brain learns
   more per step, which points the next scaling round at brain size.
+
+## Scaling again (round 3): bigger brain, bigger world
+
+Exploration time in the test now scales with map area (200 × (size/12)² steps). Big world: 24×24 (4× area),
+16 food, 4 balls, new home every 2,000 steps.
+
+| run | world | brain | planning | steps | CPU-s |
+|---|---|---|---|---|---|
+| **brain2x_k1h1** | 12×12 | 2× (d 128, hidden 256) | 1 × 1 | **1,000** | **28.0** (38× less than RL) |
+| big_k1h1 | 24×24 | 1× | 1 × 1 | plateau: faints 0.31–0.88 over 3–7k steps | — |
+| **big_h2** | 24×24 | 1× | 3 × 2 | 4,000 | **101.4** |
+| big_brain2x_k1h1 | 24×24 | 2× | 1 × 1 | 5,000 | 151.3 |
+
+- A **bigger brain is cheaper**: the 2× cortex costs more per step but learns twice as fast per step.
+- A **bigger world needs a little foresight**: with one imagined step, when no food is in view nothing pulls
+  Ultron toward food, and every neighbour looks familiar in a well-explored area. Two steps fix it; a bigger brain
+  alone does not.
