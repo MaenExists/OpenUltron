@@ -40,6 +40,7 @@ class CortexCfg:
     kind: str = "transformer"    # transformer | fast (FastCortex: flat percept MLP encoder)
     spatial: int = 0             # >0: keep this many dims per view cell in the latent (spatial latent)
     salience_weight: float = 0.0 # extra prediction-loss weight on cells that change (innate attention to motion)
+    event_weight: float = 1.0    # weight on bodily-event prediction (ate, bumped): innate interoceptive salience
     imagine: bool = False        # Phase 5: latent prior + reward head + dreaming
     horizon: int = 10            # imagination steps
     imagine_starts: int = 256    # start states per dream

@@ -73,7 +73,7 @@ class Brain(torch.nn.Module):
         # the fast pathway carries body + vision; words go through the cortex only
         raw = sum(f * n for k, (f, n) in specs.items() if k != "text") if self.fast_path else 0
         self.cortex_input = cfg.policy.cortex_input
-        ctx = cfg.cortex.hidden + cfg.cortex.d if self.cortex_input else 0
+        ctx = self.cortex.state_dim + cfg.cortex.d if self.cortex_input else 0
         if ctx and raw and cfg.policy.two_stream:
             self.policy = TwoStreamActorCritic(ctx, raw, cfg.policy.hidden, cfg.policy.gate_init)
         else:
@@ -120,7 +120,7 @@ class Ultron:
         self.N = self.ips.grid.n_tokens
         self.text = self.ips.text is not None
         self.memory = EpisodicMemory(L.n_envs, cfg.memory.capacity_per_env, self.N, self.ips.body.feat_dim,
-                                     cfg.cortex.hidden, seed=L.seed,
+                                     self.brain.cortex.state_dim, seed=L.seed,
                                      text_len=self.ips.text.n_tokens if self.ips.text else 0)
         self.opt_wm = torch.optim.Adam(self.brain.cortex.parameters(), lr=cfg.cortex.lr)
         self.opt_pi = torch.optim.Adam(self.brain.policy.parameters(), lr=cfg.policy.lr)
@@ -141,7 +141,7 @@ class Ultron:
 
     # --------------------------------------------------------------- state
     def _fresh_start(self):
-        B, H = self.cfg.life.n_envs, self.cfg.cortex.hidden
+        B, H = self.cfg.life.n_envs, self.brain.cortex.state_dim
         self.obs = self.world.reset()
         self.ips.reset()
         self.info = None
@@ -208,7 +208,7 @@ class Ultron:
             if c.salience_weight:
                 w = 1.0 + c.salience_weight * (view[:, t + 1] != view[:, t]).float()
             tgt = (view[:, t + 1], body[:, t + 1]) + ((utter[:, t + 1],) if self.text else ())
-            errs.append(cx.error(pred, tgt, reduce=False, weight=w))
+            errs.append(cx.error(pred, tgt, reduce=False, weight=w, event_weight=c.event_weight))
             if self.text:
                 words.append((pred[2].detach(), utter[:, t + 1]))
             preds.append(pred[0].argmax(-1))
@@ -599,7 +599,7 @@ class UltronAgent:
         self.n = n
         self.ips = IPS(self.u.cfg.world, n)
         self.planner = Planner(self.u.cfg.policy, n, seed=123) if self.u.planner is not None else None
-        self.h = torch.zeros(n, self.u.cfg.cortex.hidden)
+        self.h = torch.zeros(n, self.u.brain.cortex.state_dim)
         self.last = np.zeros(n, np.int64)
         self.prev_obs = None
 

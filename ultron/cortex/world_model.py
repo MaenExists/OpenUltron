@@ -88,7 +88,7 @@ class Cortex(nn.Module):
         return z_hat, r_hat
 
     @staticmethod
-    def error(pred, target, reduce=True, weight=None):
+    def error(pred, target, reduce=True, weight=None, event_weight=1.0):
         """Prediction error in nats per transition. target: (view_idx (M,N), body (M,8)).
         weight: optional (M,N) per-cell weights (innate attention)."""
         grid, body, text = pred
@@ -96,12 +96,16 @@ class Cortex(nn.Module):
         ce = F.cross_entropy(grid.transpose(1, 2), view, reduction="none")                  # (M,N)
         ce = (ce * weight).sum(1) if weight is not None else ce.sum(1)
         e = (body[:, 0] - tb[:, 0]) ** 2 * 10.0
-        e = e + F.binary_cross_entropy_with_logits(body[:, 1], tb[:, -2], reduction="none")
-        e = e + F.binary_cross_entropy_with_logits(body[:, 2], tb[:, -1], reduction="none")
+        e = e + event_weight * F.binary_cross_entropy_with_logits(body[:, 1], tb[:, -2], reduction="none")
+        e = e + event_weight * F.binary_cross_entropy_with_logits(body[:, 2], tb[:, -1], reduction="none")
         if text is not None and len(target) > 2:
             e = e + F.cross_entropy(text.transpose(1, 2), target[2], reduction="none").sum(1)
         tot = ce + e
         return tot.mean() if reduce else tot
 
+    @property
+    def state_dim(self) -> int:
+        return self.cfg.hidden
+
     def init_hidden(self, n):
-        return torch.zeros(n, self.cfg.hidden)
+        return torch.zeros(n, self.state_dim)

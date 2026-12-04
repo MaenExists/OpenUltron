@@ -37,13 +37,17 @@ class PlaceMemory:
         self.size = 1 << bits
         self.counts = np.zeros(self.size, np.float32)
         self.epoch = np.zeros(n_envs, np.uint64)
-        self._w = (np.uint64(4) ** np.arange(25, dtype=np.uint64))
+        self._w = None  # per-cell random odd multipliers, sized on first use (any view size)
 
     def keys(self, views: np.ndarray, env_idx: np.ndarray, mask_ball: bool = True) -> np.ndarray:
         """views (M, 25) ints 0..3, env_idx (M,) -> table indices."""
-        place = (np.where(views == BALL, 0, views) if mask_ball else views).astype(np.uint64)
-        k = (place * self._w).sum(-1)
-        k = (k ^ (env_idx.astype(np.uint64) * _P1) ^ (self.epoch[env_idx] * _P2)) * _P1
+        place = (np.where(views == BALL, 0, views) if mask_ball else views).astype(np.uint64) + np.uint64(1)
+        if self._w is None or len(self._w) != views.shape[-1]:
+            self._w = np.random.default_rng(7).integers(1, 2**63, size=views.shape[-1], dtype=np.uint64) | np.uint64(1)
+        with np.errstate(over="ignore"):
+            k = (place * self._w).sum(-1)
+        with np.errstate(over="ignore"):
+            k = (k ^ (env_idx.astype(np.uint64) * _P1) ^ (self.epoch[env_idx] * _P2)) * _P1
         return (k >> np.uint64(64 - int(np.log2(self.size)))).astype(np.int64)
 
     def visit(self, views, env_idx, mask_ball=True):
