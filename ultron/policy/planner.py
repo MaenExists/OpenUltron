@@ -39,18 +39,18 @@ class PlaceMemory:
         self.epoch = np.zeros(n_envs, np.uint64)
         self._w = (np.uint64(4) ** np.arange(25, dtype=np.uint64))
 
-    def keys(self, views: np.ndarray, env_idx: np.ndarray) -> np.ndarray:
+    def keys(self, views: np.ndarray, env_idx: np.ndarray, mask_ball: bool = True) -> np.ndarray:
         """views (M, 25) ints 0..3, env_idx (M,) -> table indices."""
-        place = np.where(views == BALL, 0, views).astype(np.uint64)
+        place = (np.where(views == BALL, 0, views) if mask_ball else views).astype(np.uint64)
         k = (place * self._w).sum(-1)
         k = (k ^ (env_idx.astype(np.uint64) * _P1) ^ (self.epoch[env_idx] * _P2)) * _P1
         return (k >> np.uint64(64 - int(np.log2(self.size)))).astype(np.int64)
 
-    def visit(self, views, env_idx):
-        np.add.at(self.counts, self.keys(views, env_idx), 1.0)
+    def visit(self, views, env_idx, mask_ball=True):
+        np.add.at(self.counts, self.keys(views, env_idx, mask_ball), 1.0)
 
-    def novelty(self, views, env_idx):
-        return 1.0 / np.sqrt(1.0 + self.counts[self.keys(views, env_idx)])
+    def novelty(self, views, env_idx, mask_ball=True):
+        return 1.0 / np.sqrt(1.0 + self.counts[self.keys(views, env_idx, mask_ball)])
 
     def new_home(self, mask):
         self.epoch[mask] += np.uint64(1)
@@ -100,11 +100,14 @@ class Planner:
             grid, body = pred[0], pred[1]
             p = cell_softmax(grid)                                               # (M, 25, 4)
             p_ate, p_bump = body[:, 2].sigmoid(), body[:, 1].sigmoid()
-            static = p[..., :BALL]
-            static = static / static.sum(-1, keepdim=True).clamp(min=1e-6)
-            ent = -(static * static.clamp(min=1e-6).log()).sum(-1)                 # (M, 25)
-            info = (ent * (1 - p[..., BALL])).sum(-1) / grid.shape[1]
-            nov = torch.from_numpy(self.places.novelty(p.argmax(-1).numpy(), env_idx))
+            if c.mask_ball:
+                static = p[..., :BALL]
+                static = static / static.sum(-1, keepdim=True).clamp(min=1e-6)
+                ent = -(static * static.clamp(min=1e-6).log()).sum(-1)             # (M, 25)
+                info = (ent * (1 - p[..., BALL])).sum(-1) / grid.shape[1]
+            else:
+                info = -(p * p.clamp(min=1e-6).log()).sum((-1, -2)) / grid.shape[1]
+            nov = torch.from_numpy(self.places.novelty(p.argmax(-1).numpy(), env_idx, c.mask_ball))
             score += disc * (c.w_food * hunger * p_ate - c.w_pain * p_bump + c.w_novelty * nov + c.w_info * info)
             disc *= c.plan_gamma
             if k < H - 1:

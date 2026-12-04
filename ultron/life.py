@@ -448,7 +448,7 @@ class Ultron:
             reset_now = (self.info["died"] | self.info["new_map"]) if self.info else np.ones(B, bool)
             if self.info is not None and self.info["new_map"].any():
                 self.planner.places.new_home(self.info["new_map"])
-            self.planner.places.visit(self.obs["view"].reshape(B, -1), envs)
+            self.planner.places.visit(self.obs["view"].reshape(B, -1), envs, self.cfg.policy.mask_ball)
             bias = self.innate.reflex_bias(self.obs["view"], self.obs["energy"])
             a, deliberated = self._choose(p, bias)
             acc["planned"] += float(deliberated.mean())
