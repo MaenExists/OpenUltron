@@ -39,7 +39,9 @@ def main():
     every, max_steps = int(os.environ.get("C2C_EVERY", 500)), int(os.environ.get("C2C_MAX", 15000))
     cfg = C.load(None, merge(json.loads(json.dumps(BASE)), over))
     torch.set_num_threads(1)
-    with tempfile.TemporaryDirectory() as d:
+    tmp = Path(__file__).resolve().parents[1] / "runs" / "sweep" / "tmp"   # on disk: /tmp is RAM-backed and small
+    tmp.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=tmp) as d:
         u = Ultron(cfg, d)
         train = 0.0
         while u.steps < max_steps:
