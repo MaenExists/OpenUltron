@@ -19,7 +19,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from ultron.world.gridworld import BALL, FOOD, N_ACTIONS
+from ultron.world.gridworld import ACTIONS, BALL, FOOD, N_ACTIONS
 
 def cell_softmax(grid: torch.Tensor) -> torch.Tensor:
     """softmax over the 4 cell types of (M, N, 4) logits. ~3x faster on CPU than softmax(-1) on a size-4 last dim."""
@@ -37,6 +37,7 @@ class PlaceMemory:
         self.size = 1 << bits
         self.counts = np.zeros(self.size, np.float32)
         self.epoch = np.zeros(n_envs, np.uint64)
+        self.pos = np.zeros((n_envs, 2), np.int64)   # path integration: position relative to where this home began
         self._w = None  # per-cell random odd multipliers, sized on first use (any view size)
 
     def keys(self, views: np.ndarray, env_idx: np.ndarray, mask_ball: bool = True) -> np.ndarray:
@@ -58,6 +59,20 @@ class PlaceMemory:
 
     def new_home(self, mask):
         self.epoch[mask] += np.uint64(1)
+        self.pos[mask] = 0
+
+    # --- innate path integration (grid cells): Ultron knows its own moves and feels its bumps ---
+    def move(self, actions, bumped):
+        self.pos += ACTIONS[np.asarray(actions)] * (~np.asarray(bumped, bool))[:, None]
+
+    def _pos_view(self, pos):
+        return (pos + (1 << 20)).astype(np.int64)   # 2 "cells" encode the place: (x, y)
+
+    def visit_pos(self, env_idx):
+        np.add.at(self.counts, self.keys(self._pos_view(self.pos[env_idx]), env_idx, False), 1.0)
+
+    def novelty_pos(self, pos, env_idx):
+        return 1.0 / np.sqrt(1.0 + self.counts[self.keys(self._pos_view(pos), env_idx, False)])
 
 
 class Habit(torch.nn.Module):
@@ -92,14 +107,18 @@ class Planner:
         B, A, K, H = h.shape[0], N_ACTIONS, c.plan_k, c.plan_horizon
         N = A * K
         first = np.repeat(np.arange(A), K)                                        # (N,)
-        seqs = np.concatenate([np.broadcast_to(first, (B, N))[..., None],
-                               self.rng.integers(A, size=(B, N, H - 1))], -1)     # (B, N, H)
+        # common random numbers: every first action is followed by the *same* K continuations, so the comparison
+        # between first actions is not blurred by the luck of each one's random draws
+        cont = np.broadcast_to(self.rng.integers(A, size=(B, 1, K, H - 1)), (B, A, K, H - 1)).reshape(B, N, H - 1)
+        seqs = np.concatenate([np.broadcast_to(first, (B, N))[..., None], cont], -1)   # (B, N, H)
         seqs = torch.from_numpy(seqs.reshape(B * N, H))
         env_idx = np.repeat(np.arange(B) if env_idx is None else np.asarray(env_idx), N)
         hh = h.repeat_interleave(N, 0)
         hunger = torch.from_numpy(np.clip((0.9 - energy) / 0.9, 0, 1)).float().repeat_interleave(N)
         score = torch.zeros(B * N)
         disc = 1.0
+        if c.path_integration:
+            pos = np.repeat(self.places.pos[env_idx[::N]], N, 0)
         for k in range(H):
             a = seqs[:, k]
             pred = cortex.predict(hh, a)
@@ -118,7 +137,12 @@ class Planner:
                     v = int(round(grid.shape[1] ** 0.5)); ar = torch.arange(v) - v // 2
                     self._near = 1.0 / (1.0 + ar.abs()[:, None] + ar.abs()[None, :]).flatten().float()
                 score += disc * c.w_food_sight * hunger * (p[..., FOOD] * self._near).sum(-1)
-            nov = torch.from_numpy(self.places.novelty(p.argmax(-1).numpy(), env_idx, c.mask_ball))
+            if c.path_integration:
+                moves = (p_bump < 0.5).numpy()[:, None] * ACTIONS[a.numpy()]
+                pos = pos + moves
+                nov = torch.from_numpy(self.places.novelty_pos(pos, env_idx)).float()
+            else:
+                nov = torch.from_numpy(self.places.novelty(p.argmax(-1).numpy(), env_idx, c.mask_ball))
             score += disc * (c.w_food * hunger * p_ate - c.w_pain * p_bump + c.w_novelty * nov + c.w_info * info)
             disc *= c.plan_gamma
             if k < H - 1:

@@ -446,9 +446,7 @@ class Ultron:
         while self.steps < end:
             p, feats, sal, z, h_prev = self._sense()
             reset_now = (self.info["died"] | self.info["new_map"]) if self.info else np.ones(B, bool)
-            if self.info is not None and self.info["new_map"].any():
-                self.planner.places.new_home(self.info["new_map"])
-            self.planner.places.visit(self.obs["view"].reshape(B, -1), envs, self.cfg.policy.mask_ball)
+            self._place_update(self.planner.places, self.obs, self.info, getattr(self, "last_action", None), envs)
             bias = self.innate.reflex_bias(self.obs["view"], self.obs["energy"])
             a, deliberated = self._choose(p, bias)
             acc["planned"] += float(deliberated.mean())
@@ -492,6 +490,19 @@ class Ultron:
                 t0 = time.time()
         self.save()
         return "done"
+
+    def _place_update(self, places, obs, info, last_action, envs):
+        P = self.cfg.policy
+        if info is not None:
+            if P.path_integration and last_action is not None:
+                places.move(last_action, info["bumped"])
+            lost = info["new_map"] | (info["died"] if P.path_integration else False)   # fainting: odometry lost
+            if lost.any():
+                places.new_home(lost)
+        if P.path_integration:
+            places.visit_pos(envs)
+        else:
+            places.visit(obs["view"].reshape(len(envs), -1), envs, P.mask_ball)
 
     def _choose(self, p, bias):
         """System 1 / System 2: the habit acts when confident; the planner deliberates otherwise and teaches it."""
@@ -611,9 +622,7 @@ class UltronAgent:
         z = cx.encode(feats, sal)
         self.h = cx.step(z, self.h)
         if self.planner is not None:
-            if info is not None and info["new_map"].any():
-                self.planner.places.new_home(info["new_map"])
-            self.planner.places.visit(obs["view"].reshape(self.n, -1), np.arange(self.n))
+            self.u._place_update(self.planner.places, obs, info, self.last, np.arange(self.n))
             rb = self.u.innate.reflex_bias(obs["view"], obs["energy"])
             self.last, _ = self.planner.act(cx, self.h, obs["energy"], rb)
             return self.last
