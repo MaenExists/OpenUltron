@@ -39,6 +39,11 @@ def child(spec):
     cfg = C.load(None, over)
     with tempfile.TemporaryDirectory(dir=ROOT / "runs") as d:
         u = Ultron(cfg, d)
+        if spec.get("full_memory"):   # worst case of a long life: every memory slot written
+            mem = u.memory
+            for k in mem.ARRAYS:
+                getattr(mem, k).fill(0)
+            mem.size, mem.ptr = mem.C, 0
         u.live(16)
         t, n = time.time(), 0
         while time.time() - t < spec["seconds"]:

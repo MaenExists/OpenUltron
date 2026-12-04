@@ -84,9 +84,24 @@ class EpisodicMemory:
         }
         return out
 
+    ARRAYS = ("view", "gsal", "body", "bsal", "action", "reset", "h", "err", "rew", "utter")
+
     def state_dict(self):
-        return {k: getattr(self, k) for k in ("view", "gsal", "body", "bsal", "action", "reset", "h", "err", "rew", "utter", "ptr", "size")}
+        """Only the filled part, as tensors: torch.save streams tensors to disk, whereas pickling full-capacity
+        numpy arrays copied the whole (mostly empty) memory into RAM at every checkpoint."""
+        n = self.size
+        out = {k: torch.from_numpy(np.ascontiguousarray(getattr(self, k)[:, :n])) for k in self.ARRAYS}
+        out.update(ptr=self.ptr, size=self.size)
+        return out
 
     def load_state_dict(self, s):
-        for k, v in s.items():
-            setattr(self, k, v)
+        self.ptr, self.size = int(s["ptr"]), int(s["size"])
+        for k in self.ARRAYS:
+            if k not in s:
+                continue
+            v = s[k].numpy() if torch.is_tensor(s[k]) else np.asarray(s[k])
+            arr = getattr(self, k)
+            if v.shape[1] == arr.shape[1]:            # old checkpoints: full capacity
+                setattr(self, k, v.astype(arr.dtype, copy=False))
+            else:
+                arr[:, : v.shape[1]] = v

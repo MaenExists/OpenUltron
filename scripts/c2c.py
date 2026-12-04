@@ -46,7 +46,7 @@ def main():
         train = 0.0
         while u.steps < max_steps:
             t = time.process_time(); u.live(every); train += time.process_time() - t
-            r = evaluate(UltronAgent(u), cfg.world, n_envs=16, survival_steps=1000)
+            r = evaluate(UltronAgent(u), cfg.world, n_envs=int(os.environ.get("C2C_EVAL_ENVS", 16)), survival_steps=1000)
             ok = r["coverage"] >= 0.75 and r["deaths_per_1k"] <= 0.3
             print(json.dumps({"name": name, "steps": u.steps, "train_cpu_s": round(train, 1),
                               "coverage": round(r["coverage"], 3), "faints": round(r["deaths_per_1k"], 2),

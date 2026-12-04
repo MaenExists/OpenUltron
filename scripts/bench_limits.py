@@ -22,8 +22,9 @@ ROOT = Path(__file__).resolve().parents[1]
 BENCH = ROOT / "scripts" / "bench_plan.py"
 
 
-def spec(mult, threads, seconds, size=12, k=1, h=1):
-    return json.dumps({"mult": mult, "size": size, "k": k, "h": h, "threads": threads, "seconds": seconds})
+def spec(mult, threads, seconds, size=12, k=1, h=1, full=False):
+    return json.dumps({"mult": mult, "size": size, "k": k, "h": h, "threads": threads, "seconds": seconds,
+                       "full_memory": full})
 
 
 def child(s):
@@ -63,11 +64,12 @@ def main():
         prev = tot
 
     print("# memory ceiling: brain doubling until it does not fit in available RAM", flush=True)
-    # episodic memory stores the mind state of every remembered moment: capacity x siblings x state_dim floats
+    # full episodic memory (every slot written) + one checkpoint copy of it. Per remembered moment: percept, salience,
+    # body, action, flags, priority (~74 bytes) + the float16 mind state (2 bytes x state size)
     def replay_mb(m):
-        return 20000 * 8 * (128 * m + 64 * m) * 4 / 2**20
+        return 2 * 20000 * 8 * (74 + 2 * (128 * m + 64 * m)) / 2**20
 
-    base = collect(child(spec(1, 4, 15)))
+    base = collect(child(spec(1, 4, 15, full=True)))
     overhead_mb = base["peak_rss_mb"] - params_of(1) * 16 / 2**20 - replay_mb(1)
     m = 1
     while True:
@@ -81,10 +83,11 @@ def main():
             print(json.dumps(row), flush=True)
             break
         t = time.time()
-        r = collect(child(spec(m, 4, 20)))
-        row.update({"fits": "error" not in r, **r, "wall_s": round(time.time() - t)})
+        r = collect(child(spec(m, 4, 20, full=True)))
+        row.update(**r, wall_s=round(time.time() - t))
+        row["fits"] = "error" not in r and r["peak_rss_mb"] <= avail     # judged by the measured peak
         print(json.dumps(row), flush=True)
-        if "error" in r:
+        if not row["fits"]:
             break
         m *= 2
 
