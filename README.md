@@ -31,8 +31,9 @@ python -m venv .venv && .venv/bin/pip install torch --index-url https://download
   world.relocate_every=500 innate.reflex_halflife=20000 \
   cortex.kind=fast cortex.d=128 cortex.hidden=256 cortex.salience_weight=4.0 cortex.event_weight=10.0 \
   policy.mode=plan policy.path_integration=true policy.plan_k=1 policy.plan_horizon=1 policy.rollout=8 \
-  policy.w_novelty=2.0 policy.w_food=5.0 policy.w_food_sight=3.0
-# big world (24x24): add  world.size=24 world.n_food=16 world.n_balls=4 world.relocate_every=2000 policy.plan_k=3 policy.plan_horizon=2
+  policy.w_novelty=2.0 policy.w_food=5.0 policy.w_food_sight=3.0 policy.w_food_memory=3.0
+# bigger worlds (24x24 up to 48x48, the edge of this laptop): add e.g.
+#   world.size=48 world.n_food=64 world.n_balls=16 world.relocate_every=8000 policy.plan_k=3 policy.plan_horizon=2
 
 # the real world: learn from live sound through the microphone
 .venv/bin/python scripts/run.py --run runs/hearing --steps 30000 --no-eval \
@@ -46,7 +47,7 @@ scripts/stop.sh runs/my_ultron                         # stop a run safely
 .venv/bin/python scripts/report.py runs/my_ultron      # milestone table
 .venv/bin/python scripts/probe.py runs/my_ultron       # learned vs reflex competence
 .venv/bin/python scripts/watch.py runs/my_ultron       # watch it live in the terminal
-.venv/bin/python scripts/bench.py                      # speed/memory of brain sizes on this machine
+.venv/bin/python scripts/bench_plan.py                 # hardware ceiling: speed/RAM of brain and world sizes
 .venv/bin/python -m pytest -q                          # tests
 ```
 
