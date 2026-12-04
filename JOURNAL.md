@@ -321,3 +321,31 @@ away, which a reactive net does not see. Parked: compute is cut by sweeping the 
 Ultron predicts the next glimpse of the live spectrogram 17 points better than "nothing changes". Both numbers fall
 over time because the room got more varied (the copy baseline drops too); the gap holds at 11–17 points.
 Real-time cost: ~95 env-steps/s (8 gazes × ~12 frames/s), one CPU thread.
+
+## 2026-12-04 — Optimization sweep: 31× less compute than RL
+
+`scripts/c2c.py`: train, evaluate on fresh maps every 500 steps, stop at the first pass of the bar (coverage ≥ 75%,
+faints ≤ 0.3/1k), report training CPU-s. All: FastCortex, no RL, path integration, food sight, habit off.
+
+| variant | planning (futures × depth) | siblings | CPU-s | steps | vs RL (1,067 s) |
+|---|---|---|---|---|---|
+| **k1h1** | 1 × 1 | 8 | **33.9** | 2,000 | **31×** |
+| h1_envs4 | 1 × 1 | 4 | 40.6 | 2,500 | 26× |
+| h2_envs4 | 3 × 2 | 4 | 47.2 | 2,500 | 23× |
+| h2_envs2 | 3 × 2 | 2 | 53.0 | 3,000 | 20× |
+| h2 | 3 × 2 | 8 | 55.7 | 2,500 | 19× |
+| k1h2_envs4 | 1 × 2 | 4 | 56.0 | 3,000 | 19× |
+| k2h3 | 2 × 3 | 8 | 62.5 | 2,500 | 17× |
+| h2_envs4_small (half cortex) | 3 × 2 | 4 | 71.9 | 4,500 | 15× |
+| k2h3_roll16 (half learning) | 2 × 3 | 8 | 86.1 | 4,500 | 12× |
+| envs4 | 3 × 4 | 4 | 87.0 | 3,500 | 12× |
+| base | 3 × 4 | 8 | 108.1 | 3,500 | 10× |
+| roll16 (half learning) | 3 × 4 | 8 | 144.7 | 6,000 | 7× |
+
+Lessons:
+- **Shallow look-ahead wins in this world.** Once the cortex predicts the consequences of each action (eat, bump)
+  and path integration says where is unexplored, one imagined step is enough. Deep random rollouts add noise and cost.
+- **Learning less often is a false saving**: it needs proportionally more steps (roll16 runs are the slowest).
+- **Fewer siblings helps only down to ~4**: below that, experience arrives too slowly.
+- **A smaller brain is not cheaper**: the half-size cortex needed 4,500 steps against 2,500. A bigger brain learns
+  more per step, which points the next scaling round at brain size.
