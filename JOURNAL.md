@@ -523,7 +523,12 @@ memory, 2-step planning, 8 evaluation maps:
 |---|---|---|---|---|
 | 2× (earlier run) | 4,000 | 188.5 | 91.6% | 0.19 |
 | **4×** | **2,000** | 213.1 | 92.0% | 0.25 |
-| 8× (largest that fits) | not yet at 2,000 (0.38 faints, 537 CPU-s) | | 91.0% | |
+| 8× (largest that fits) | not reached: 0.38 faints at 2,000 (537 CPU-s), 0.75 at 4,000 (1,026 CPU-s); stopped | | 94.6% | |
 In the 48×48 world a bigger brain *does* learn faster per step (4× needs half the steps of 2×), unlike the 12×12
 world where steps stopped falling after 2×: a richer world makes more brain worthwhile. Past 4×, more brain mostly
 costs more compute: the 8× brain spent 2.5× the CPU of 4× to reach about the same point.
+
+**8× verdict**: at 4,000 steps the 8× brain had spent 1,026 CPU-s (4.8× what the 4× brain needed to reach competence)
+and was still fainting 0.75/1k, worse than at 2,000. At the RAM ceiling the biggest brain is both slower per
+CPU-second and no better per step. On this laptop the useful range is **2× (cheapest; real time) to 4× (fewest steps in
+the big world)**; 8× is where the hardware stops paying back.
