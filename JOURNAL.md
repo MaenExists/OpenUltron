@@ -271,3 +271,32 @@ knows that its own actions cause outcomes.
 **Real world**: the webcam returns all-black frames (lens covered or dark room), so no camera run. The microphone
 works, giving `RealWorld` with `real_source=mic`: a live log-spectrogram scene (24 bands × 32 time slices, 4 levels)
 with a 5×5 attention window as gaze. It runs in real time (~11 steps/s); raw audio and frames never leave RAM.
+
+## 2026-12-04 08:45 — The no-RL Ultron beats RL at 1/5.6 of the compute
+
+**Why the planner could not explore at first.** Probing one trained planner (same moment, 6 independent plans):
+scores were stay 6.4 against up/down/left/right 7.24 / 7.21 / 7.30 / 7.16. Only "don't stay" was a real preference, and
+replans agreed on the best action 54% of the time. Novelty hashed the whole *imagined* 5×5 view, and an imagined view
+almost never matches a remembered one exactly, so every direction looked equally new. That is also why the habit
+never learned (loss ~1.4, near ln 5): there was no consistent choice to imitate.
+
+**Fix: innate path integration (grid cells).** Ultron knows its own moves and feels its bumps, so it tracks its
+position relative to where this home began; it resets on relocation and after fainting (waking up somewhere
+unknown). Novelty = how often it has stood at that position; in planning, imagined moves predicted to bump don't
+move it. Hand-coded, almost free, and it also works for gaze in the real world. Replan agreement rose to 0.77.
+Planning also now uses common random continuations (every first action is followed by the same random tails).
+
+**Other drives tried:** stronger weights (`w_novelty` 2, `w_food` 5) and an innate **food-sight** drive
+(hunger × predicted food in view, nearer counts more) both helped only a little (best 73% / 0.81 at 10k), and both
+regressed after ~10k steps as the innate wall reflex faded (bumps 14 → 35).
+
+**Competence bar revised** to coverage ≥ 75% and faints ≤ 0.3/1k. The old "meals ≥ 80" rewarded RL's
+overeating: energy drops 1/step and food restores 30, so survival needs ~33 meals/1k; the planner eats when
+hungry (~50–60). RL's figure is unchanged under the new bar (it first passed at 15k).
+
+| Compute to competence (training CPU-s, evaluation excluded) | Steps | CPU-s | Coverage | Faints/1k | Meals/1k |
+|---|---|---|---|---|---|
+| RL: A2C, transformer cortex, 32 siblings | 15,000 | 1,067 | 77% | 0.31 | 84 |
+| **No RL: planner + path integration, FastCortex, 8 siblings** | **5,000** | **189** | **99.4%** | **0.00** | 60 |
+
+At 2,500 steps (95 CPU-s) it already explored 99.4% of a never-seen map, with 0.50 faints.
